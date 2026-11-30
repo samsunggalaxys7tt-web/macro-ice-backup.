@@ -9,7 +9,7 @@
 //           Create alerts-no-confgreen.txt (any content) to turn it off.
 //           Create alerts-no-near.txt (any content) next to this script to turn the NEAR GREEN notices off.
 // Output: Windows balloon notice, optional phone notice (ntfy), logs\alerts-YYYY-MM-DD.log, alerts-state.json.
-// Batch 72: ALERTS_CLOUD=1 (set by the GitHub Actions copy that covers you while the PC is off) skips the Windows pop-ups and, before each phone notice, drops any line the phone topic already received in the last 6 hours (so the PC and the cloud copy never double-send).
+// Batch 72: ALERTS_CLOUD=1 (set by the GitHub Actions copy that covers you while the PC is off) skips the Windows pop-ups and, before each phone notice, drops any line the phone topic already received in the last 2 hours (so the PC and the cloud copy never double-send).
 // Options:  --test  sends a test notice;  --list  prints what is green right now (no notice, state untouched).
 // Optional files next to this script: alerts-watch.txt (one symbol per line; empty or missing = alert on everything),
 //                                     alerts-no-popup.txt (create it, any content, to turn the pop-up box off and keep only the balloon / phone notice),
@@ -394,7 +394,7 @@ export function cloudFilter(lines,recentTexts){
   return lines.filter(l=>!seen.has(String(l).trim().slice(0,40)));
 }
 async function recentPhone(topic){
-  try{const r=await fetch((process.env.ALERTS_NTFY_BASE||'https://ntfy.sh/')+encodeURIComponent(topic)+'/json?poll=1&since=6h',{signal:AbortSignal.timeout(15000)});if(!r.ok)return null;
+  try{const r=await fetch((process.env.ALERTS_NTFY_BASE||'https://ntfy.sh/')+encodeURIComponent(topic)+'/json?poll=1&since=2h',{signal:AbortSignal.timeout(15000)});if(!r.ok)return null;
    return (await r.text()).split('\n').filter(Boolean).map(x=>{try{const o=JSON.parse(x);return o.event==='message'?String(o.message||''):'';}catch(e){return '';}});}
   catch(e){return null;}
 }
@@ -476,3 +476,4 @@ async function main(){
   if(lines.length)await notify(lines,log);
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)await main();
+
