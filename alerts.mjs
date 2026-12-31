@@ -33,17 +33,13 @@ const REPEAT_MS=6*3600000; // the same pair and direction is not announced again
 const ASSET_DEFS=[['XAU','Gold'],['XAG','Silver'],['DXY','US Dollar Index'],['OIL','Oil']]; // yields are green/amber only, with no Buy or Sell, so they are not alerted
 
 // ---- exact copies of the dashboard's Trade readiness rules (Batch 41 + 45 + 46) ----
+// 31 Dec 2026 (user decision, after shadow-feeds/data/greenmacro-preregistration.md): the GREEN alert follows the Strong 1.7 call. The old
+// gates (H1 and weekly reads present, timeframes not conflicted, no weekly-countertrend + H4 break against) delayed entries to the weaker,
+// already-moved calls and skipped pullbacks; they are no longer part of the alert. A central bank decision within 24 hours still holds it
+// back (currentGreens; counted amber in the London summary). Red = the data gate fails or there is no Strong call (the page reads No bias).
 export function fxLight(r){
   if(!r.macro||!r.macro.eligible)return{color:'red'};
-  const gaps=[];
-  if(!r.tactical||!r.tactical.ok)gaps.push('tactical');
-  if(!r.weekly||!r.weekly.ok)gaps.push('weekly');
-  if(!r.macro||(r.macro.bias!=='Bullish'&&r.macro.bias!=='Bearish'))gaps.push('bias');
-  if(r.alignment&&r.alignment.selected==='Conflicted')gaps.push('conflicted');
-  // Batch 45: not green when price is moving against the bias (weekly countertrend and an H4 range break the wrong way)
-  const h4=r.execution&&r.execution.h4,h4dir=h4&&h4.ok?h4.direction:null,wkAgainst=!!(r.alignment&&r.alignment.weekly==='Countertrend');
-  if(wkAgainst&&((r.macro.bias==='Bullish'&&h4dir==='Downward range break')||(r.macro.bias==='Bearish'&&h4dir==='Upward range break')))gaps.push('against');
-  return gaps.length?{color:'amber',gaps}:{color:'green'};
+  return r.macro.bias==='Bullish'||r.macro.bias==='Bearish'?{color:'green'}:{color:'red',gaps:['bias']}; // no Strong call = red, as the page's No bias
 }
 export function assetLight(x){
   if(!x||x.score==null||x.confidence<40||x.coverage<60)return{color:'red'};
@@ -348,6 +344,30 @@ export function confluenceGreenAlerts(rows,ctx,prevLast,prevNotified,watch,off){
   lines.push(...fresh.slice(0,3));if(fresh.length>3)lines.push('CONFLUENCE GREEN: '+(fresh.length-3)+' more pairs turned green - see the Confluence board');
   return {lines,last,notified};
 }
+// 31 Dec 2026 (user decision, after shadow-feeds/data/earlycall-preregistration.md): EARLY CALL when a pair's 1.7 edge reaches 7 after at
+// least 10 stored daily rows without 7 or more on that side. Blind 2022-26: entering there made +71.9 bp over 60 days (59.1% right, 701
+// starts) vs +40.6 bp (54.1%) at the Strong call; the difference is not proven (t 1.4). Sent 03:00-20:00 New York on weekdays (not after the
+// Friday close); a start found up to 3 days late (overnight, weekend) is still sent once. One notice per pair and side per 14 days.
+export function earlyCallAlerts(rows,hist,prevEc,watch,off,now){
+  const lines=[],ec={},p=nyParts(now),today=new Date(now).toISOString().slice(0,10);
+  for(const [k,t] of Object.entries(prevEc||{}))if(now-t<14*86400000)ec[k]=t;
+  if(off||p.h<3||p.h>=20||p.dow==='Sat'||p.dow==='Sun'||(p.dow==='Fri'&&p.h>=17))return {lines,ec};
+  const H=(hist&&Array.isArray(hist.rows)?hist.rows:[]).filter(r=>r&&r.date<today&&r.pairs).sort((a,b)=>a.date<b.date?-1:1);
+  const val=(r,sym)=>{const v=r.pairs[sym];if(Number.isFinite(v))return v;const w=r.pairs[sym.slice(3)+sym.slice(0,3)];return Number.isFinite(w)?-w:null;};
+  const fresh=[];
+  for(const r of rows||[]){
+    const m=r.macro||{},sym=r.symbol;
+    if(!m.eligible||!Number.isFinite(m.score)||Math.abs(m.score)<7||(watch&&watch.length&&!watch.includes(sym)))continue;
+    const side=m.score>0?1:-1,key=sym+'|'+(side>0?'Buy':'Sell');if(ec[key])continue;
+    const v=H.map(x=>val(x,sym));let k=v.length;while(k>0&&v[k-1]!==null&&side*v[k-1]>=7)k--;   // the current run of 7+ rows before today
+    const run=v.length-k,before=v.slice(Math.max(0,k-10),k);
+    if(before.length<10||before.some(x=>x===null||side*x>=7))continue;            // needs 10 earlier rows, none at 7+ on this side
+    const start=run?H[k].date:today;if((Date.parse(today)-Date.parse(start))/86400000>3)continue;
+    ec[key]=now;fresh.push('EARLY CALL: '+sym+' '+(side>0?'BUY':'SELL')+' - the 1.7 edge reached '+(m.score>0?'+':'')+m.score.toFixed(1)+' (7 or more for the first time in 10 trading days'+(run?', since '+start:'')+'). Tested 2022-26: entering here made +71.9 bp over 60 days (59% right) vs +40.6 bp at the Strong call (12); not proven better. Research support, not advice.');
+  }
+  lines.push(...fresh.slice(0,3));if(fresh.length>3)lines.push('EARLY CALL: '+(fresh.length-3)+' more pairs - see the Confluence board (amber, Moderate)');
+  return {lines,ec};
+}
 export function weeklyOutlook(rows,calendar,evidence,now,prevDay){
   const p=nyParts(now);
   if(p.dow!=='Sun'||p.h<15||p.h>=19||prevDay===p.date)return null;
@@ -401,6 +421,7 @@ export function titleFor(lines){
   if(lines.every(l=>/^GOLD (STATUS|DAILY):/.test(l)))return lines.some(l=>/^GOLD STATUS:/.test(l))?'Macro ICE: gold status':'Macro ICE: gold daily';
   if(lines.some(l=>/^WEEK AHEAD/.test(l)))return 'Macro ICE: week ahead';
   if(lines.every(l=>/^STORAGE:/.test(l)))return 'Macro ICE: storage check';
+  if(lines.every(l=>/^EARLY CALL:/.test(l)))return lines.length===1?'Macro ICE: early call':'Macro ICE: early calls';
   if(lines.every(l=>/^CONFLUENCE GREEN:/.test(l)))return lines.length===1?'Macro ICE: Confluence GREEN':'Macro ICE: Confluence greens';
   if(lines.every(l=>/^WATCH:/.test(l)))return lines.length===1?'Macro ICE: Asian range break':'Macro ICE: Asian range breaks';
   if(lines.every(l=>/^[A-Za-z ]+ is GREEN — /.test(l)))return lines.length===1?'Macro ICE: pair is GREEN':'Macro ICE: '+lines.length+' pairs are GREEN';
@@ -536,14 +557,20 @@ async function main(){
   const prev=await readJson('alerts-state.json');
   const watch=await readLines('alerts-watch.txt');
   const first=!prev;
-  const {fresh,notified}=newAlerts(greens,prev||{},now,watch);
+  // first run under the follow-the-call rule: current greens are recorded without a notice (no burst of calls that already existed)
+  const lightSeed=!first&&!(prev&&prev.lightRule==='call1');
+  const {fresh,notified}=newAlerts(greens,lightSeed?{...(prev||{}),lights:Object.fromEntries(Object.entries(greens).map(([k,g])=>[k,{dir:g.dir}]))}:(prev||{}),now,watch);
+  if(lightSeed)await log('GREEN BASELINE (follow-the-call rule): '+(Object.keys(greens).join(', ')||'none')+' recorded without a notice');
   const ev=latest.indicatorEvidence||[],prevL=(prev&&prev.lights)||{};
   const lines=first?[]:message(fresh,latest.calendar,ev,now);
-  const exits=first?[]:exitAlerts(prevL,greens,now,latest.calendar,ev,watch);
+  const exits=first||lightSeed?[]:exitAlerts(prevL,greens,now,latest.calendar,ev,watch);
   const allCcy=[...new Set([...Object.keys(greens),...Object.keys(prevL)].flatMap(ccysOf))];
   const hu=first?{lines:[],keys:{}}:headsUp(allCcy,now,latest.calendar,ev,(prev&&prev.heads)||{});
   const heads={};for(const [k,v] of Object.entries({...((prev&&prev.heads)||{}),...hu.keys}))if(now-v<48*3600000)heads[k]=v;
   const np=nyParts(now),londonNow=np.h>=3&&np.h<7,cgWin=!first&&np.h>=3&&np.h<20&&np.dow!=='Sat'&&np.dow!=='Sun'&&!existsSync(path.join(DIR,'alerts-no-confgreen.txt')),calWin=!first&&np.h>=3&&np.h<20&&np.dow!=='Sat'&&np.dow!=='Sun'&&!existsSync(path.join(DIR,'alerts-no-calibration.txt'));
+  const ecWin=!first&&!existsSync(path.join(DIR,'alerts-no-early.txt'));
+  const ech=ecWin&&di.rows.some(r=>r&&r.macro&&r.macro.eligible&&Math.abs(r.macro.score)>=7)?await get('/api/ice/history16?mode=17&withReconstructed=1&days=16'):null;
+  const eca=ech?earlyCallAlerts(di.rows,ech,prev&&prev.ec,watch,false,now):{lines:[],ec:(prev&&prev.ec)||{}};
   const pbWin=!first&&np.h>=3&&np.h<20&&np.dow!=='Sat'&&np.dow!=='Sun'&&!(np.dow==='Fri'&&np.h>=17)&&!existsSync(path.join(DIR,'alerts-no-pullback.txt'));
   const pbRows=pbWin&&di.rows.some(r=>r&&r.macro&&r.macro.eligible&&Math.abs(r.macro.score)>=12)?await get('/api/micro-bias?symbol=EURUSD&broker=HFM'):null;
   const pbk=pbRows&&Array.isArray(pbRows.rows)?pullbackAlerts(di.rows,pbRows.rows,prev&&prev.pb,watch,false,now):{lines:[],pb:(prev&&prev.pb)||{}};
@@ -573,9 +600,10 @@ async function main(){
   if(!first&&sm)lines.unshift(...sm.lines);
   const gs=goldStatus(latest.analysis.assets,prev&&prev.gStatus,greens,first,watch,now);if(gs.line)lines.push(gs.line);
   const gd=goldDaily(latest.analysis.assets,prev&&prev.gDay,np,first,watch,!!gs.line);if(gd.line)lines.push(gd.line);
-  lines.push(...cg.lines,...pbk.lines,...pt.lines,...(first?[]:ab.lines),...exits,...hu.lines,...pa.lines);
+  const sentNow=new Set(fresh.map(f=>f.key));
+  lines.push(...eca.lines,...cg.lines.filter(l=>!sentNow.has((l.match(/^CONFLUENCE GREEN: ([A-Z]{6}) /)||[])[1])),...pbk.lines,...pt.lines,...(first?[]:ab.lines),...exits,...hu.lines,...pa.lines);
   const lights={};for(const [k,g] of Object.entries(greens))lights[k]={dir:g.dir};
-  const tmp=path.join(DIR,'alerts-state.tmp');await writeFile(tmp,JSON.stringify({lights,notified:first?{}:notified,heads,pats,against:pa&&pa.against||{},breaks:ab.breaks,summaryDay,weeklyDay:(prev&&prev.weeklyDay)||null,cotCache,cgLast:cg.last,cgNotified:cg.notified,cgRule:(cgSeed&&!(cotCache&&cotCache.map&&research))?((prev&&prev.cgRule)||null):'b390',pb:pbk.pb,calAt,gStatus:gs.status||null,gDay:gd.day||null,at:new Date(now).toISOString()},null,1));await rename(tmp,path.join(DIR,'alerts-state.json'));
+  const tmp=path.join(DIR,'alerts-state.tmp');await writeFile(tmp,JSON.stringify({lights,notified:first?{}:notified,heads,pats,against:pa&&pa.against||{},breaks:ab.breaks,summaryDay,weeklyDay:(prev&&prev.weeklyDay)||null,cotCache,cgLast:cg.last,cgNotified:cg.notified,ec:eca.ec,lightRule:'call1',cgRule:(cgSeed&&!(cotCache&&cotCache.map&&research))?((prev&&prev.cgRule)||null):'b390',pb:pbk.pb,calAt,gStatus:gs.status||null,gDay:gd.day||null,at:new Date(now).toISOString()},null,1));await rename(tmp,path.join(DIR,'alerts-state.json'));
   await log(first?'baseline saved: '+Object.keys(greens).join(', '):(lines.length?'ALERT: '+lines.join(' | '):'no new green calls')+' ['+Object.keys(greens).length+' green]');
   if(lines.length)await notify(lines,log);
 }
