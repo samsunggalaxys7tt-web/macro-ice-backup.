@@ -12845,7 +12845,7 @@ function forwardCaptureStatus(rows,history,day){
 // Records and display only. No score, eligibility rule or frozen constant is touched.
 const ICE_BUILD='b158';
 // Batch 331: release build stamp for import receipts and the change log (kept equal to the batch number by the batch builder).
-const ICE_BUILD_RELEASE='b396';
+const ICE_BUILD_RELEASE='b397';
 const FORWARD_PAIRS=['EURUSD','GBPUSD'];
 const ICE_SCORING_REVISION='release-aware-v221';
 const ICE_SCORING_FIRST_RUN_ID=8203664243939;
@@ -18807,6 +18807,7 @@ function ice393Marker(){return 1;}
 function ice394Marker(){return 1;}
 function ice395Marker(){return 1;}
 function ice396Marker(){return 1;}
+function ice397Marker(){return 1;}
 // Batch 313: official BIS column archives, only on failure of the matching SDMX request.
 async function ice313Bulk(dataset){
  const source='https://data.bis.org/static/bulk/'+dataset+'_csv_col.zip';
@@ -20050,6 +20051,7 @@ function s269Events(bundle,ccys,now,hours){
  for(const e of cal.events){if(!want.has(e.country)||!/^high$/i.test(e.impact||''))continue;const t=Date.parse(e.date);if(!Number.isFinite(t)||t<now-15*60000||t>end)continue;list.push({t,central:S269_CENTRAL.test(e.title||'')&&!/speaks/i.test(e.title||'')});}
  return {used:true,level:list.length?(list.some(x=>x.central||x.t-now<=4*3600000)?'high':'watch'):'none',central:list.some(x=>x.central)};
 }
+// Batch 397: TR-1.1 (Batch 392) - Ready = eligible Strong call with no central bank decision within 24 h; the checks are context
 function s269Readiness(row,bundle,now){
  const m=row.macro||{},score=Number.isFinite(m.score)?m.score:null,dir=m.bias==='Bullish'?1:m.bias==='Bearish'?-1:0,sym=row.symbol;
  if(!m.eligible)return {state:'B',entry:'-',gates:'-----'};
@@ -20059,42 +20061,30 @@ function s269Readiness(row,bundle,now){
  const against=(dir>0&&h4dir==='Downward range break')||(dir<0&&h4dir==='Upward range break'),pull=wkAgainst&&against;
  const ev=s269Events(bundle,[sym.slice(0,3),sym.slice(3,6)],now,24);
  const g=[h&&w,sel!=null&&sel!=='Conflicted',h4dir!=null&&!pull,!ev.central,ev.used];
- const ok=g[0]&&g[1]&&g[2]&&g[3];
- return {state:ok?'R':'W',entry:pull?'P':'T',gates:g.map(x=>x?'1':'0').join('')};
+ return {state:ev.central?'W':'R',entry:pull?'P':'T',gates:g.map(x=>x?'1':'0').join('')};
 }
+// Batch 397: the Confluence light of Batch 390 - follows the Strong 1.7 call; weekly / price / COT are timing context; candles and MM not counted
 function s269Confluence(row,R,cot,bundle,now){
  const sym=row.symbol,base=sym.slice(0,3),quote=sym.slice(3,6),sg=b=>b==='Bullish'?1:b==='Bearish'?-1:0,structs=R.structures||[],inp=[];
  const add=(key,vote,na)=>inp.push({key,vote,na:!!na});
- add('macro',row.macro&&row.macro.eligible?sg(row.macro.bias):0,false);
+ const mb=row.macro&&row.macro.eligible?sg(row.macro.bias):0,ms=row.macro&&row.macro.eligible&&Number.isFinite(row.macro.score)?row.macro.score:null;
+ add('macro',mb,false);
  const wk=!!(row.weekly&&row.weekly.ok);add('weekly',wk?(row.weekly.direction==='Higher'?1:row.weekly.direction==='Lower'?-1:0):0,!wk);
  const h4=structs.find(s=>s.symbol===sym&&s.timeframe==='H4'&&s.fresh);let pv=0;
  if(h4)pv=h4.direction==='Upward range break'?1:h4.direction==='Downward range break'?-1:0;
  else if(row.tactical&&row.tactical.ok&&Number.isFinite(row.tactical.value)&&Math.abs(row.tactical.value)>0)pv=row.tactical.value>0?1:-1;
  add('price',pv,!h4&&!(row.tactical&&row.tactical.ok));
- const pats=[];const d1=R.patternsD1&&R.patternsD1[sym];
- if(d1&&Array.isArray(d1.patterns))for(const p of d1.patterns)pats.push({tf:'D1',p});
- for(const s of structs)if(s.symbol===sym&&(s.timeframe==='H4'||s.timeframe==='H1')&&Array.isArray(s.patterns))for(const p of s.patterns)pats.push({tf:s.timeframe,p});
- let cs=0;const W={D1:3,H4:2,H1:1};
- for(const x of pats)if(x.p.barsAgo===0&&(x.p.bias==='Bullish'||x.p.bias==='Bearish'))cs+=sg(x.p.bias)*(W[x.tf]||1)*(x.p.strong?1.5:1);
- add('candle',cs>0?1:cs<0?-1:0,false);
- let mm=0;const mmAdd=b=>{const v=sg(b);if(v)mm+=v;};
- for(const s of structs)if(s.symbol===sym&&s.mm&&(s.timeframe==='H1'||s.timeframe==='H4')){const m=s.mm;
-  if(m.session&&m.session.mw)mmAdd(m.session.mw.bias);
-  if(m.pushes&&m.pushes.bias&&m.pushes.bias!=='None')mmAdd(m.pushes.bias);
-  if(m.wedge)mmAdd(m.wedge.bias);if(m.sweep)mmAdd(m.sweep.bias);if(m.reset)mmAdd(m.reset.bias);}
- if(d1){if(d1.pushes&&d1.pushes.bias&&d1.pushes.bias!=='None')mmAdd(d1.pushes.bias);if(d1.sweep)mmAdd(d1.sweep.bias);if(d1.reset)mmAdd(d1.reset.bias);if(d1.weekly)mmAdd(d1.weekly.bias);}
- add('mm',mm>0?1:mm<0?-1:0,false);
  const ca=cot[base],cb=cot[quote],lean=c=>c&&Math.abs(c.net)>=5?(c.net>0?1:-1):0;let cv=lean(ca)-lean(cb);cv=cv>0?1:cv<0?-1:0;
  add('cot',cv,!(ca||cb));
- const avail=6-inp.filter(x=>x.na).length,need=avail>=6?4:3;
- const bull=inp.filter(x=>x.vote>0).length,bear=inp.filter(x=>x.vote<0).length,dir=bull>bear?1:bear>bull?-1:0,forN=dir>0?bull:dir<0?bear:0,againstN=dir>0?bear:dir<0?bull:0;
+ const avail=4-inp.filter(x=>x.na).length,mod=!mb&&ms!==null&&Math.abs(ms)>=7?(ms>0?1:-1):0,dir=mb||mod;
+ const bull=inp.filter(x=>x.vote>0).length,bear=inp.filter(x=>x.vote<0).length,forN=dir>0?bull:dir<0?bear:0,againstN=dir>0?bear:dir<0?bull:0;
  const ev=s269Events(bundle,[base,quote],now,24);
  let blocked=false;const atr=h4?h4.atr14:null,px=h4&&h4.lastClose>0?h4.lastClose:null;
  if(dir&&atr>0&&px){const pip=quote==='JPY'?0.01:0.0001,p=px/pip,below=Math.floor(p/250+1e-9)*250,next=dir>0?below+250:(Math.ceil(p/250-1e-9)-1)*250,away=Math.abs(next-p);blocked=away/(atr/pip)<1.5;}
  let call='A';
  if(!(row.macro&&row.macro.eligible))call='A';
- else if(dir===0)call=bull+bear>=2?'W':'A';
- else{const okG=ev.level!=='high'&&!blocked;if(forN>=need&&againstN<=1&&okG)call='T';else if(forN>=need-1&&againstN<=2)call='W';else call='A';}
+ else if(!mb)call=mod?'W':'A';
+ else call=ev.level!=='high'&&!blocked?'T':'W';
  return {call,dir,forN,againstN,avail};
 }
 function s269CotMap(bundle){
@@ -20123,7 +20113,7 @@ async function s269CallLog(env,di,record,feeds,now){
    return [r.symbol,rdir,Number.isFinite(m.score)?Number(m.score.toFixed(2)):null,m.eligible?1:0,rd.state,rd.entry,rd.gates,cf?cf.call:null,cf?cf.dir:null,cf?cf.forN:null,cf?cf.againstN:null,cf?cf.avail:null,agree,rank.get(r.symbol)||0,bar,close];
   });
   const fwd={};
-  const entry={d:day,t:now,rows:outRows,fwd};
+  const entry={d:day,t:now,rule:'b397',rows:outRows,fwd};
   if(last&&last.d===day)log=log.slice(0,-1);
   log=[...log,entry].slice(-S269_DAYS);
   for(const e of log.slice(-20)){
@@ -20135,7 +20125,7 @@ async function s269CallLog(env,di,record,feeds,now){
 }
 async function s269ReadLog(env,headers){
  let lg=[];try{const o=await env.BUCKET.get(S269_KEY);if(o){const j=await o.json();if(Array.isArray(j))lg=j;}}catch{lg=[];}
- return Response.json({version:1,note:'Each day (latest snapshot, taken at most every 4 hours when the dashboard is open): rows of [pair, macro direction (1 buy, -1 sell, 0 none), macro spread, eligible, Trade readiness (R ready, W wait, B blocked, N no bias), entry (T with trend, P pullback), readiness checks as five digits (price data, alignment, structure, no central bank decision, calendar available), Confluence call (T trade, W wait, A avoid), Confluence direction, inputs for, inputs against, inputs available, readiness-vs-Confluence agreement (1 agree, -1 conflict, 0 n/a), Opportunity rank (+top, -bottom, 0 none), candle date, candle close]; fwd holds each pair % move 1, 3, 5 and 10 daily candles later.',days:lg},{headers});
+ return Response.json({version:2,rules:'Entries with rule b397 (from 31 Dec 2026) use the current rules: Trade readiness TR-1.1 (Ready = eligible Strong call, no central bank decision within 24 h; the five checks are context) and the Confluence light that follows the Strong 1.7 call (W also = a Moderate edge 7-12; inputs for/against count macro, weekly, H4 and COT only). Entries without a rule tag use the old rules (TR-1.0 readiness; 6-vote Confluence light with candles and market-maker reads).',note:'Each day (latest snapshot, taken at most every 4 hours when the dashboard is open): rows of [pair, macro direction (1 buy, -1 sell, 0 none), macro spread, eligible, Trade readiness (R ready, W wait, B blocked, N no bias), entry (T with trend, P pullback), readiness checks as five digits (price data, alignment, structure, no central bank decision, calendar available), Confluence call (T trade, W wait, A avoid), Confluence direction, inputs for, inputs against, inputs available, readiness-vs-Confluence agreement (1 agree, -1 conflict, 0 n/a), Opportunity rank (+top, -bottom, 0 none), candle date, candle close]; fwd holds each pair % move 1, 3, 5 and 10 daily candles later.',days:lg},{headers});
 }
 
 async function directionIntelligenceApi(request,env){
