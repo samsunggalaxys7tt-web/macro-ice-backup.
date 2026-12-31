@@ -1,15 +1,21 @@
 // Macro ICE green-light alerts - runs on this PC every 5 minutes, uses no Claude and no credentials (read-only public endpoints).
 // Tells you when a pair (or gold, silver, the dollar index, oil) NEWLY turns green with a Buy or Sell bias on the Trade readiness panel,
 // and names any central bank decision or major release due in the next 24 hours so you know the risk before you act.
-// Batch 54: also tells you when a candlestick or market-maker pattern CONFIRMS a green Buy or Sell, and says WAIT / CAUTION when one goes against it.
+// Batch 54: also names a candlestick or market-maker read on a green Buy or Sell. 31 Dec 2026: these are INFO lines only (tested, no edge after
+//           costs) and never a confirmation or caution; create alerts-no-patterns.txt (any content) to turn them off.
 // Batch 66: the pop-up box shows the first three lines plus "+N more" (the phone and the log carry the full list), and the log records whether the phone service accepted each notice.
 // Batch 64: WATCH notice when a pair closes outside the Asian range during London (a Type 1 M/W setup may form; not a trade call) and one London-open summary a day.
 // Batch 67: NEAR GREEN notice (a pair one vote short of green on the Confluence board; London and New York morning, once per pair per day, max three listed) and a Sunday WEEK AHEAD notice (about 16:00 Trinidad time).
 // Batch 67: CONFLUENCE GREEN notice when a pair turns green on the Confluence board (03:00-20:00 New York, weekdays, once per turn; same pair and side not repeated within 6 hours).
 //           Create alerts-no-confgreen.txt (any content) to turn it off.
 //           Create alerts-no-near.txt (any content) next to this script to turn the NEAR GREEN notices off.
+// PULLBACK CANDIDATE (12 Dec 2026): a pair with a strong ICE-RULES-1.7 lean (|spread| >= 12, current data) whose short-term conditions
+//           (Micro Bias, the Bias page's own reading) point the other way (5 or more). A candidate pullback entry, not a warning and not a
+//           trade call - time it on your charts. Once per pair and side per New York day, weekdays 03:00-20:00 New York, watch list respected.
+//           Create alerts-no-pullback.txt (any content) to turn it off.
 // Output: Windows balloon notice, optional phone notice (ntfy), logs\alerts-YYYY-MM-DD.log, alerts-state.json.
 // Batch 72: ALERTS_CLOUD=1 (set by the GitHub Actions copy that covers you while the PC is off) skips the Windows pop-ups and, before each phone notice, drops any line the phone topic already received in the last 2 hours (so the PC and the cloud copy never double-send).
+// ALERTS_NO_NOTIFY=1 (dry run, used by test-alerts.mjs) sends nothing and also skips the PC-only side jobs (storage, syncs, rebuilds).
 // Options:  --test  sends a test notice;  --list  prints what is green right now (no notice, state untouched).
 // Optional files next to this script: alerts-watch.txt (one symbol per line; empty or missing = alert on everything),
 //                                     alerts-no-popup.txt (create it, any content, to turn the pop-up box off and keep only the balloon / phone notice),
@@ -45,6 +51,35 @@ export function assetLight(x){
   return{color:'amber'};
 }
 export const word=bias=>bias==='Bullish'?'Buy':bias==='Bearish'?'Sell':null;
+// 18 Dec 2026: gold status. A notice when gold's call changes (Buy / Sell / Balanced / No call), not only when it turns green. A move into Buy or Sell
+// that is already a green alert is not repeated; a change within 2 hours of the last status notice is recorded but not announced (stops flip-flop near the +-8 line).
+export function goldStatus(assets,prev,greens,first,watch,now){
+  const g=(assets||[]).find(x=>x&&x.id==='XAU');
+  const old=prev&&typeof prev==='object'?prev:null;
+  if(!g||!Number.isFinite(g.score))return{line:null,status:old};
+  const weak=!(g.confidence>=40)||!(g.coverage>=60);
+  const st=weak?'No call':g.bias==='Bullish'?'Buy':g.bias==='Bearish'?'Sell':'Balanced';
+  if(first||!old||old.s===st)return{line:null,status:old&&old.s===st?old:{s:st,at:now}};
+  const next={s:st,at:now};
+  if((st==='Buy'||st==='Sell')&&greens&&greens.Gold)return{line:null,status:next};
+  if(watch&&watch.length&&!watch.some(w=>/^gold$/i.test(String(w).trim())))return{line:null,status:next};
+  if(now-(Number(old.at)||0)<2*3600000)return{line:null,status:next};
+  return{line:'GOLD STATUS: '+st+' (score '+Number(g.score).toFixed(1)+', was '+old.s+')'+(weak?' - evidence too thin for a call':st==='Balanced'?' - no Buy or Sell':''),status:next};
+}
+
+// 28 Dec 2026: gold daily summary. One plain line per New York weekday, on the first run at or after 08:00 New York, whatever gold's status is, so a quiet day still says where gold stands.
+// Silent on the first run, skipped when a gold status change is already announced in the same run, and honours alerts-watch.txt.
+export function goldDaily(assets,prevDay,np,first,watch,statusSent){
+  const done=prevDay||null;
+  if(first||!np||np.h<8||np.dow==='Sat'||np.dow==='Sun'||done===np.date)return{line:null,day:done};
+  const g=(assets||[]).find(x=>x&&x.id==='XAU');
+  if(!g||!Number.isFinite(g.score))return{line:null,day:done};
+  if(watch&&watch.length&&!watch.some(w=>/^gold$/i.test(String(w).trim())))return{line:null,day:np.date};
+  if(statusSent)return{line:null,day:np.date};
+  const weak=!(g.confidence>=40)||!(g.coverage>=60);
+  const st=weak?'No call':g.bias==='Bullish'?'Buy':g.bias==='Bearish'?'Sell':'Balanced';
+  return{line:'GOLD DAILY: '+st+' (score '+Number(g.score).toFixed(1)+'; Buy needs 58 or more, Sell 42 or less) - confidence '+(Number.isFinite(g.confidence)?Math.round(g.confidence):'n/a')+', coverage '+(Number.isFinite(g.coverage)?Math.round(g.coverage)+'%':'n/a')+(weak?' - evidence too thin for a call':''),day:np.date};
+}
 
 // ---- event risk (same rule as the dashboard's Batch 44) ----
 const CENTRAL=/(interest|policy|funds|cash|refinancing|bank) rate|rate statement|rate decision|monetary policy|fomc|press conference|\bmpc\b|official cash rate|speaks/i;
@@ -183,6 +218,7 @@ export function patternReads(sym,research){
 }
 export function patternAlerts(greens,research,prevPats,now){
   const pats={},lines=[];
+  if(existsSync(path.join(DIR,'alerts-no-patterns.txt')))return {lines,pats:prevPats||{}};
   for(const [id,t] of Object.entries(prevPats||{}))if(now-t<72*3600000)pats[id]=t;
   for(const [key,g] of Object.entries(greens||{})){
     if(!/^[A-Z]{6}$/.test(key)||!g.dir)continue;
@@ -190,8 +226,7 @@ export function patternAlerts(greens,research,prevPats,now){
     for(const r of patternReads(key,research)){
       if(pats[r.id])continue;
       pats[r.id]=now;
-      if(r.bias===macro)lines.push(side+' SIGNAL CONFIRMED: '+key+' — '+r.tf+' '+r.label+' agrees with the green '+side);
-      else lines.push('WAIT / CAUTION: '+key+' is GREEN '+side+' but a '+r.tf+' '+r.label+' ('+r.bias.toLowerCase()+') points the other way — consider waiting');
+      lines.push('INFO: '+key+' GREEN '+side+' — '+r.tf+' '+r.label+' '+(r.bias===macro?'agrees':'points the other way ('+r.bias.toLowerCase()+')')+'. Tested 2019-26: no edge after costs, does not change the light');
     }
   }
   return {lines:lines.slice(0,6),pats};
@@ -212,7 +247,7 @@ export function asianBreakAlerts(research,now,prevBreaks,watch){
     const a=s.mm.session.asia,c=s.lastClose;if(!(c>0)||!(a.high>a.low))continue;
     const side=c>a.high?'high':c<a.low?'low':null;if(!side)continue;
     const id=s.symbol+'|'+date+'|'+side;if(breaks[id])continue;
-    breaks[id]=now;fresh.push('WATCH: '+s.symbol+' closed '+(side==='high'?'above':'below')+' the Asian range '+side+' ('+(side==='high'?a.high:a.low)+') in London — a Type 1 M/W setup may form. Not a trade call.');
+    breaks[id]=now;fresh.push('WATCH: '+s.symbol+' closed '+(side==='high'?'above':'below')+' the Asian range '+side+' ('+(side==='high'?a.high:a.low)+') in London. Information only: tested 2019-26, M/W setups and London stop-hunt reversals lost money after costs.');
   }
   lines.push(...fresh.slice(0,4));if(fresh.length>4)lines.push('WATCH: '+(fresh.length-4)+' more pairs closed outside the Asian range — see the dashboard');
   return {lines,breaks};
@@ -250,6 +285,9 @@ export function confluenceRow(row,ctx){
   if(h4)pv=h4.direction==='Upward range break'?1:h4.direction==='Downward range break'?-1:0;
   else if(row.tactical&&row.tactical.ok&&Number.isFinite(row.tactical.value)&&Math.abs(row.tactical.value)>0)pv=row.tactical.value>0?1:-1;
   add('price','Price action',pv);
+  // Dashboard Batches 370-372 (31 Dec 2026): candlestick patterns, stop hunts and every market-maker read tested with no edge after
+  // costs, so they no longer vote. Four voting inputs (macro, weekly, price, COT); the bar is all available but one, never fewer than 3.
+  /* no longer voting - kept for reference:
   let cs=0;const w={D1:3,H4:2,H1:1},pl=[],d1=R.patternsD1&&R.patternsD1[sym];
   if(d1&&Array.isArray(d1.patterns))for(const p of d1.patterns)pl.push({tf:'D1',p});
   for(const s of R.structures||[])if(s.symbol===sym&&(s.timeframe==='H4'||s.timeframe==='H1')&&Array.isArray(s.patterns))for(const p of s.patterns)pl.push({tf:s.timeframe,p});
@@ -263,6 +301,7 @@ export function confluenceRow(row,ctx){
   const d1b=R.patternsD1&&R.patternsD1[sym];
   if(d1b){if(d1b.pushes&&d1b.pushes.bias&&d1b.pushes.bias!=='None')mmAdd(d1b.pushes.bias);if(d1b.sweep)mmAdd(d1b.sweep.bias);if(d1b.reset)mmAdd(d1b.reset.bias);if(d1b.weekly)mmAdd(d1b.weekly.bias);}
   add('mm','Market-maker cycle',mm>0?1:mm<0?-1:0);
+  */
   const ca=cot[base],cb=cot[quote],lean=c=>c&&Math.abs(c.net)>=5?(c.net>0?1:-1):0;
   let cv=lean(ca)-lean(cb);cv=cv>0?1:cv<0?-1:0;
   const crowd=(c,dirn)=>c&&c.pct!==null&&((dirn>0&&c.pct>=90)||(dirn<0&&c.pct<=10));
@@ -270,7 +309,7 @@ export function confluenceRow(row,ctx){
   add('cot','Positioning (COT)',cv);
   const naN=(ca||cb?0:1)+(row.weekly&&row.weekly.ok?0:1)+(h4||(row.tactical&&row.tactical.ok)?0:1);
   inp.forEach(x=>{x.na=(x.key==='cot'&&!(ca||cb))||(x.key==='weekly'&&!(row.weekly&&row.weekly.ok))||(x.key==='price'&&!h4&&!(row.tactical&&row.tactical.ok));});
-  const avail=6-naN,need=avail>=6?4:3;
+  const avail=4-naN,need=Math.max(3,avail-1);
   const bull=inp.filter(x=>x.vote>0).length,bear=inp.filter(x=>x.vote<0).length,dir=bull>bear?1:bear>bull?-1:0;
   const forN=dir>0?bull:dir<0?bear:0,againstN=dir>0?bear:dir<0?bull:0;
   const evs=eventRisk([base,quote],now,24,ctx.calendar,ctx.evidence||[]).events,high=evs.some(e=>e.kind==='central bank'||e.at-now<=4*3600000);
@@ -344,9 +383,40 @@ export function weeklyOutlook(rows,calendar,evidence,now,prevDay){
   const bl=Object.entries(blocked);if(bl.length)lines.push('Data-blocked: '+bl.map(([k,n])=>k+' ('+n+' pairs)').join('; ')+'.');
   return {lines,day:p.date};
 }
+// ---- PULLBACK CANDIDATE: strong 1.7 lean, short-term conditions the other way (the Bias page's own rules) ----
+const PB_W={endogenous:35,centralBank:20,exogenous:20,cot:15,volatility:10};
+export function pbWay(v,t){if(!Number.isFinite(v))return 0;const x=Math.round(v*100)/100,y=t>=1?Math.round(v*10)/10:x;return y>=t?1:y<=-t?-1:0;}
+export function pbMicro(m){ // full Micro score, else the available pillars when they carry at least half the weight (as on the Bias page)
+  if(!m)return null;if(Number.isFinite(m.score))return m.score;
+  const have=(m.pillars||[]).filter(p=>p&&Number.isFinite(p.score)),w=have.reduce((s,p)=>s+(p.weight??PB_W[p.id]??0),0);
+  return w>=50?have.reduce((s,p)=>s+(p.weight??PB_W[p.id]??0)*p.score,0)/w:null;
+}
+export function pullbackRow(r,m){
+  const mac=r&&r.macro;if(!mac||!mac.eligible||!Number.isFinite(mac.score))return null;
+  const L=pbWay(mac.score,12);if(!L)return null;
+  const ms=pbMicro(m),M=pbWay(ms,5);if(M!==-L)return null;
+  return {symbol:r.symbol,dir:L,macro:mac.score,micro:ms};
+}
+export function pullbackAlerts(rows,microRows,prevPb,watch,off,now){
+  const lines=[],p=nyParts(now),pb={};
+  for(const [k,t] of Object.entries(prevPb||{}))if(now-t<36*3600000)pb[k]=t;
+  if(off||p.h<3||p.h>=20||p.dow==='Sat'||p.dow==='Sun'||(p.dow==='Fri'&&p.h>=17))return {lines,pb};
+  const mi=new Map((microRows||[]).map(x=>[x.symbol,x])),fresh=[];
+  for(const r of rows||[]){
+    if(watch&&watch.length&&!watch.includes(r.symbol))continue;
+    const c=pullbackRow(r,mi.get(r.symbol));if(!c)continue;
+    const side=c.dir>0?'Bullish':'Bearish',other=c.dir>0?'Bearish':'Bullish',id=c.symbol+'|'+p.date+'|'+side;if(pb[id])continue;
+    pb[id]=now;fresh.push('PULLBACK CANDIDATE: '+c.symbol+' - ICE-RULES-1.7 strong '+side+' ('+(c.macro>0?'+':'')+c.macro.toFixed(1)+') while short-term conditions point '+other+' (Micro '+(c.micro>0?'+':'')+c.micro.toFixed(1)+'). A candidate pullback entry, not a warning: time it on your charts. Backtest 2022-26: about 60% right over 20 days; not yet proven live.');
+  }
+  lines.push(...fresh.slice(0,3));if(fresh.length>3)lines.push('PULLBACK CANDIDATE: '+(fresh.length-3)+' more pairs - see the Bias page (Macro Bias 1.7)');
+  return {lines,pb};
+}
 export function titleFor(lines){
+  if(lines.every(l=>/^PULLBACK CANDIDATE:/.test(l)))return lines.length===1?'Macro ICE: pullback candidate':'Macro ICE: pullback candidates';
   if(lines.some(l=>/^LONDON OPEN SUMMARY/.test(l)))return 'Macro ICE: London open summary';
+  if(lines.every(l=>/^GOLD (STATUS|DAILY):/.test(l)))return lines.some(l=>/^GOLD STATUS:/.test(l))?'Macro ICE: gold status':'Macro ICE: gold daily';
   if(lines.some(l=>/^WEEK AHEAD/.test(l)))return 'Macro ICE: week ahead';
+  if(lines.every(l=>/^STORAGE:/.test(l)))return 'Macro ICE: storage check';
   if(lines.every(l=>/^CONFLUENCE GREEN:/.test(l)))return lines.length===1?'Macro ICE: Confluence GREEN':'Macro ICE: Confluence greens';
   if(lines.every(l=>/^NEAR GREEN:/.test(l)))return lines.length===1?'Macro ICE: pair one vote from green':'Macro ICE: pairs one vote from green';
   if(lines.every(l=>/^WATCH:/.test(l)))return lines.length===1?'Macro ICE: Asian range break':'Macro ICE: Asian range breaks';
@@ -418,9 +488,55 @@ async function main(){
     const topic=(await readLines('ntfy-topic.txt'))[0];
     console.log(topic?await phone('Macro ICE: pair is GREEN',msg):'No ntfy-topic.txt, so no phone notice.');
     await shown;return;}
-  const [di,latest]=await Promise.all([get('/api/ice/direction-intelligence?frame=1H'),get('/api/ice/latest')]);
+  // Batch 73: once a day (PC only) check free disk space, growing folders and the dashboard's saved data; a STORAGE notice means ask Claude for a cleanup
+  if(!process.env.ALERTS_CLOUD&&!process.env.ALERTS_NO_NOTIFY&&!args.includes('--list')&&!existsSync(path.join(DIR,'alerts-no-storage.txt'))){
+    try{const {storageCheck}=await import('./storage.mjs');const sr=await storageCheck(DIR,BASE,now);if(sr.lines.length){await mkdir(path.join(DIR,'logs'),{recursive:true});const slog=async t=>{await appendFile(path.join(DIR,'logs','alerts-'+new Date(now).toISOString().slice(0,10)+'.log'),new Date(now).toISOString()+' '+t+'\n');};await slog('ALERT: '+sr.lines.join(' | '));await notify(sr.lines,slog);}}catch(e){/* a storage check problem never stops the alerts */}
+  }
+  // Batch 81: send the MT5 manufacturing PMI calendar file to the dashboard (PC only; never stops the alerts)
+  if(!process.env.ALERTS_CLOUD&&!process.env.ALERTS_NO_NOTIFY&&!args.includes('--list')){try{const {calendarSync}=await import('./calendar-sync.mjs');await calendarSync(DIR,BASE);}catch(e){/* ignore */}}
+  // 30 Dec 2026: import Forex Factory history files saved by the bookmarklet (Downloads) before the surprise rebuild uses them
+  if(!process.env.ALERTS_CLOUD&&!process.env.ALERTS_NO_NOTIFY&&!args.includes('--list')){try{const {importFfDownloads}=await import('./shadow-feeds/ff-history-import.mjs');await importFfDownloads(DIR);}catch(e){/* ignore */}}
+  // Batch 212: rebuild the 1.6 surprise-led bias from the MT5 consensus export and send it (at most every 15 minutes unless it changed)
+  if(!process.env.ALERTS_CLOUD&&!process.env.ALERTS_NO_NOTIFY&&!args.includes('--list')){try{const {surprise16Sync}=await import('./shadow-feeds/surprise16-sync.mjs');await surprise16Sync(DIR,BASE);}catch(e){/* ignore */}}
+  // 30 Dec 2026: daily cross-source reconciliation (after 06:00 UTC) and the phone digest (after 06:45 UTC). PC only; context only.
+  if(!process.env.ALERTS_CLOUD&&!process.env.ALERTS_NO_NOTIFY&&!args.includes('--list')){try{const now=new Date(),day=now.toISOString().slice(0,10);let last='';try{last=JSON.parse(await readFile(path.join(DIR,'reconcile-status.json'),'utf8')).checkedAt.slice(0,10);}catch{}
+   if(last!==day&&now.getUTCHours()>=6){const {reconcile}=await import('./reconcile.mjs');await reconcile();}}catch(e){/* ignore */}}
+  // 30 Dec 2026: hourly official-source check of 1.7 release actuals (detached, read-only), then the coverage report.
+  if(!process.env.ALERTS_CLOUD&&!process.env.ALERTS_NO_NOTIFY&&!args.includes('--list')){try{const f=path.join(DIR,'shadow-feeds','data','official-actuals.json');let age=1e12;try{age=Date.now()-(await (await import('node:fs/promises')).stat(f)).mtimeMs;}catch{}
+   if(age>55*60000){const {spawn}=await import('node:child_process');spawn(process.execPath,[path.join(DIR,'shadow-feeds','official-actuals.mjs')],{cwd:path.join(DIR,'shadow-feeds'),detached:true,stdio:'ignore',windowsHide:true}).unref();
+    await (await import('node:fs/promises')).utimes(f,new Date(),new Date()).catch(()=>{});}}catch(e){/* ignore */}}
+  // 30 Dec 2026: daily independent audits (detached, read-only; about 5 minutes).
+  if(!process.env.ALERTS_CLOUD&&!process.env.ALERTS_NO_NOTIFY&&!args.includes('--list')){try{const now=new Date(),day=now.toISOString().slice(0,10);let last='';try{last=JSON.parse(await readFile(path.join(DIR,'audits-status.json'),'utf8')).startedAt.slice(0,10);}catch{}
+   if(last!==day&&now.getUTCHours()>=7){const {spawn}=await import('node:child_process');spawn(process.execPath,[path.join(DIR,'daily-audits.mjs')],{cwd:DIR,detached:true,stdio:'ignore',windowsHide:true}).unref();
+    await (await import('node:fs/promises')).writeFile(path.join(DIR,'audits-status.json'),JSON.stringify({startedAt:now.toISOString(),checkedAt:null,running:true}));}}catch(e){/* ignore */}}
+  if(!process.env.ALERTS_CLOUD&&!process.env.ALERTS_NO_NOTIFY&&!args.includes('--list')){try{const {dueDigest}=await import('./daily-digest.mjs');const d=await dueDigest();if(d)await phone(d.title,d.text);}catch(e){/* ignore */}}
+  // OIS 6M path forward validation (research only; logs daily calls and scores them after 20 ECB fixings)
+  if(!process.env.ALERTS_CLOUD&&!process.env.ALERTS_NO_NOTIFY&&!args.includes('--list')){try{const {oisForward}=await import('./shadow-feeds/ois-forward.mjs');await oisForward(path.join(DIR,'shadow-feeds'));}catch(e){/* ignore */}}
+  if(!process.env.ALERTS_CLOUD&&!process.env.ALERTS_NO_NOTIFY&&!args.includes('--list')){try{const {metiSync}=await import('./meti-sync.mjs');await metiSync(DIR,BASE);}catch(e){/* ignore */}}
+  if(!process.env.ALERTS_CLOUD&&!process.env.ALERTS_NO_NOTIFY&&!args.includes('--list')){try{const {estatSync}=await import('./estat-sync.mjs');await estatSync(DIR,BASE);}catch(e){/* ignore */}}
+  if(!process.env.ALERTS_CLOUD&&!process.env.ALERTS_NO_NOTIFY&&!args.includes('--list')){try{const {bfsSync}=await import('./bfs-sync.mjs');await bfsSync(DIR,BASE);}catch(e){/* ignore */}}
+  if(!process.env.ALERTS_CLOUD&&!process.env.ALERTS_NO_NOTIFY&&!args.includes('--list')){try{const {liquiditySync}=await import('./liquidity-sync.mjs');await liquiditySync(DIR,BASE);}catch(e){/* ignore */}}
+  if(!process.env.ALERTS_CLOUD&&!process.env.ALERTS_NO_NOTIFY&&!args.includes('--list')){try{const {autoFetch}=await import('./auto-fetch.mjs');await autoFetch(DIR,BASE);}catch(e){/* ignore */}}
+  // Batch 220: alerts follow ICE-RULES-1.6 (the live bias). alerts-rules.txt: "s16" (default) or "14" to go back to ICE-RULES-1.4.
+  // Batch 229: two live modes. alerts-rules.txt: "s17" (ICE-RULES-1.7, default), "s16" (ICE-RULES-1.6) or "14" (1.4 backdrop).
+  let R16=await (async()=>{try{const v=(await readFile(path.join(DIR,'alerts-rules.txt'),'utf8')).trim();return v==='14'?'':(/^[a-z0-9]{2,6}$/.test(v)?v:'s17');}catch{return 's17';}})();
+  let [di,latest]=await Promise.all([get('/api/ice/direction-intelligence?frame=1H'+(R16?'&rules='+R16:'')),get('/api/ice/latest'+(R16?'?rules='+R16:''))]);
+  // if the dashboard does not serve the requested mode yet (e.g. before Batch 229 is published), fall back to ICE-RULES-1.6
+  if(R16==='s17'&&!(latest&&latest.analysis&&latest.analysis.preview&&latest.analysis.preview.rules==='s17')){R16='s16';[di,latest]=await Promise.all([get('/api/ice/direction-intelligence?frame=1H&rules=s16'),get('/api/ice/latest?rules=s16')]);}
   const log=async t=>{await mkdir(path.join(DIR,'logs'),{recursive:true});await appendFile(path.join(DIR,'logs','alerts-'+new Date(now).toISOString().slice(0,10)+'.log'),new Date(now).toISOString()+' '+t+'\n');};
   if(!di||!Array.isArray(di.rows)||!latest||!latest.analysis){await log('SKIPPED: the dashboard did not answer properly');return;}
+  // Readiness log (13 Dec 2026): once per UTC day after 20:00 UTC, save the raw inputs the Batch 267 readiness gates use, so a later
+  // test can recompute READY/WAIT/BLOCKED/NO_BIAS with the page's own iceReadiness and score them against outcomes. Never blocks alerts.
+  try{const d=new Date(now),day=d.toISOString().slice(0,10),mark=path.join(DIR,'readiness-log-day.txt');
+   let last='';try{last=(await readFile(mark,'utf8')).trim();}catch{}
+   if(d.getUTCHours()>=20&&last!==day&&d.getUTCDay()>=1&&d.getUTCDay()<=5){
+    const rowsOut=di.rows.map(r=>({symbol:r.symbol,macro:r.macro?{eligible:r.macro.eligible,bias:r.macro.bias,score:r.macro.score,gateReason:r.macro.gateReason||null}:null,
+     tactical:r.tactical?{ok:r.tactical.ok,value:r.tactical.value}:null,weekly:r.weekly?{ok:r.weekly.ok,direction:r.weekly.direction}:null,
+     alignment:r.alignment?{selected:r.alignment.selected,weekly:r.alignment.weekly}:null,execution:{h4:r.execution&&r.execution.h4?{ok:r.execution.h4.ok,direction:r.execution.h4.direction}:null}}));
+    await mkdir(path.join(DIR,'logs'),{recursive:true});
+    await appendFile(path.join(DIR,'logs','readiness-inputs.jsonl'),JSON.stringify({day,at:d.toISOString(),rules:R16||'14',rows:rowsOut})+String.fromCharCode(10));
+    await writeFile(mark,day);await log('READINESS LOG: '+rowsOut.length+' pairs saved for '+day);
+   }}catch(e){await log('READINESS LOG FAILED: '+(e&&e.message||e));}
   const greens=currentGreens(di.rows,latest.analysis.assets,latest.calendar,latest.indicatorEvidence||[],now);
   if(args.includes('--list')){
     const ev=latest.indicatorEvidence||[];
@@ -445,6 +561,9 @@ async function main(){
   const hu=first?{lines:[],keys:{}}:headsUp(allCcy,now,latest.calendar,ev,(prev&&prev.heads)||{});
   const heads={};for(const [k,v] of Object.entries({...((prev&&prev.heads)||{}),...hu.keys}))if(now-v<48*3600000)heads[k]=v;
   const np=nyParts(now),londonNow=np.h>=3&&np.h<7,nearWin=!first&&np.h>=3&&np.h<12&&!existsSync(path.join(DIR,'alerts-no-near.txt')),cgWin=!first&&np.h>=3&&np.h<20&&np.dow!=='Sat'&&np.dow!=='Sun'&&!existsSync(path.join(DIR,'alerts-no-confgreen.txt')),calWin=!first&&np.h>=3&&np.h<20&&np.dow!=='Sat'&&np.dow!=='Sun'&&!existsSync(path.join(DIR,'alerts-no-calibration.txt'));
+  const pbWin=!first&&np.h>=3&&np.h<20&&np.dow!=='Sat'&&np.dow!=='Sun'&&!(np.dow==='Fri'&&np.h>=17)&&!existsSync(path.join(DIR,'alerts-no-pullback.txt'));
+  const pbRows=pbWin&&di.rows.some(r=>r&&r.macro&&r.macro.eligible&&Math.abs(r.macro.score)>=12)?await get('/api/micro-bias?symbol=EURUSD&broker=HFM'):null;
+  const pbk=pbRows&&Array.isArray(pbRows.rows)?pullbackAlerts(di.rows,pbRows.rows,prev&&prev.pb,watch,false,now):{lines:[],pb:(prev&&prev.pb)||{}};
   const research=(Object.keys(greens).length||londonNow||nearWin||cgWin||calWin)?await get('/api/ice/research'):null;
   const pt=patternAlerts(first?{}:greens,research,prev&&prev.pats,now);
   // first run: remember current pattern reads silently so they are not announced as news
@@ -469,11 +588,12 @@ async function main(){
       if(nearWin)nr=nearGreenAlerts(di.rows,cx,prev&&prev.near,watch,false);}}
   const summaryDay=first?(np.h>=3&&np.h<5?np.date:null):(sm?sm.day:(prev&&prev.summaryDay)||null);
   if(!first&&sm)lines.unshift(...sm.lines);
-  lines.push(...cg.lines,...pt.lines,...(first?[]:ab.lines),...nr.lines,...exits,...hu.lines,...pa.lines);
+  const gs=goldStatus(latest.analysis.assets,prev&&prev.gStatus,greens,first,watch,now);if(gs.line)lines.push(gs.line);
+  const gd=goldDaily(latest.analysis.assets,prev&&prev.gDay,np,first,watch,!!gs.line);if(gd.line)lines.push(gd.line);
+  lines.push(...cg.lines,...pbk.lines,...pt.lines,...(first?[]:ab.lines),...nr.lines,...exits,...hu.lines,...pa.lines);
   const lights={};for(const [k,g] of Object.entries(greens))lights[k]={dir:g.dir};
-  const tmp=path.join(DIR,'alerts-state.tmp');await writeFile(tmp,JSON.stringify({lights,notified:first?{}:notified,heads,pats,against:pa&&pa.against||{},breaks:ab.breaks,summaryDay,near:nr.near,weeklyDay:(prev&&prev.weeklyDay)||null,cotCache,cgLast:cg.last,cgNotified:cg.notified,calAt,at:new Date(now).toISOString()},null,1));await rename(tmp,path.join(DIR,'alerts-state.json'));
+  const tmp=path.join(DIR,'alerts-state.tmp');await writeFile(tmp,JSON.stringify({lights,notified:first?{}:notified,heads,pats,against:pa&&pa.against||{},breaks:ab.breaks,summaryDay,near:nr.near,weeklyDay:(prev&&prev.weeklyDay)||null,cotCache,cgLast:cg.last,cgNotified:cg.notified,pb:pbk.pb,calAt,gStatus:gs.status||null,gDay:gd.day||null,at:new Date(now).toISOString()},null,1));await rename(tmp,path.join(DIR,'alerts-state.json'));
   await log(first?'baseline saved: '+Object.keys(greens).join(', '):(lines.length?'ALERT: '+lines.join(' | '):'no new green calls')+' ['+Object.keys(greens).length+' green]');
   if(lines.length)await notify(lines,log);
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)await main();
-
