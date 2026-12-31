@@ -11124,6 +11124,20 @@ function contextReleaseEvidence({indicator,ccy,feed,def,status,point,latest,now}
   evidence:freshness==='Cadence checked'?'Verified':valid?'Partial':'Unavailable'};
 }
 
+// Batch 398: plain reason for a policy rate whose decision is read from the central bank but not yet confirmed by BIS (Batch 328 rule)
+function ice398PolicyPending(row,bundle,now){
+ if(row.indicator!=='policy'||row.freshness!=='Release due - recheck'||typeof ICE328_MEETINGS!=='object')return null;
+ const times=ICE328_MEETINGS[row.ccy];if(!Array.isArray(times))return null;
+ const ms=times.map(Date.parse),i=ms.findLastIndex(t=>t<=now);if(i<0)return null;
+ const meet=ms[i],day=times[i].slice(0,10),feed=bundle?.feeds?.['policy_check_'+row.ccy];
+ const pts=(Array.isArray(feed?.points)?feed.points:[]).filter(p=>p&&typeof p.d==='string'&&Number.isFinite(p.v)).sort((a,b)=>a.d.localeCompare(b.d)),off=pts.at(-1);
+ if(!off||off.d<day)return null;
+ const prior=pts.filter(p=>p.d<day).at(-1),changed=prior&&prior.v!==off.v,from=changed?pts.find(p=>p.d>=day&&p.v===off.v):null;
+ const bis=(bundle?.feeds?.policy?.byCurrency?.[row.ccy]||[]).filter(p=>p&&typeof p.d==='string').sort((a,b)=>a.d.localeCompare(b.d)).at(-1);
+ const need=new Date(meet+7*86400000).toISOString().slice(0,10),pct=v=>Number(v).toFixed(2).replace(/0$/,'')+'%';
+ return 'Decision of '+day+' read from the central bank: '+(changed?pct(prior.v)+' -> '+pct(off.v)+(from?' from '+from.d:''):pct(off.v)+', unchanged')+' (this value is used). '+
+  'Waiting for BIS to confirm: '+(bis?'BIS data to '+bis.d+' at '+pct(bis.v):'no BIS data')+'; confirmation needs BIS data from '+need+' at the same value.'+(row.scheduleSource?' Official calendar: '+row.scheduleSource:'');
+}
 function governanceEvidence(record, registry, now = Date.now(), officialReleases = {}) {
   const bundle = record.bundle;
   const feeds = bundle.feeds;
@@ -11259,7 +11273,7 @@ function governanceEvidence(record, registry, now = Date.now(), officialReleases
   }
   return rows.map(row => ({
     ...row,
-    freshnessReason:row.freshnessReason??(row.freshness==='Current'?'Verified release: latest period '+row.period+(row.publishedAt?', published '+String(row.publishedAt).slice(0,10):'')+(row.nextReleaseDate?'; next release '+row.nextReleaseDate:'')+'.':
+    freshnessReason:row.freshnessReason??ice398PolicyPending(row,bundle,now)??(row.freshness==='Current'?'Verified release: latest period '+row.period+(row.publishedAt?', published '+String(row.publishedAt).slice(0,10):'')+(row.nextReleaseDate?'; next release '+row.nextReleaseDate:'')+'.':
       row.freshness==='Superseded'?'Period lagging: saved '+row.period+'; released '+row.latestVerifiedPeriod:
       'Schedule missing: '+(ICE_RELEASE_SCHEDULE_REASONS[row.ccy+'/'+row.feedId]||
         'Exact series publication and next release schedule not verified')+
@@ -12845,7 +12859,7 @@ function forwardCaptureStatus(rows,history,day){
 // Records and display only. No score, eligibility rule or frozen constant is touched.
 const ICE_BUILD='b158';
 // Batch 331: release build stamp for import receipts and the change log (kept equal to the batch number by the batch builder).
-const ICE_BUILD_RELEASE='b397';
+const ICE_BUILD_RELEASE='b398';
 const FORWARD_PAIRS=['EURUSD','GBPUSD'];
 const ICE_SCORING_REVISION='release-aware-v221';
 const ICE_SCORING_FIRST_RUN_ID=8203664243939;
@@ -18808,6 +18822,7 @@ function ice394Marker(){return 1;}
 function ice395Marker(){return 1;}
 function ice396Marker(){return 1;}
 function ice397Marker(){return 1;}
+function ice398Marker(){return 1;}
 // Batch 313: official BIS column archives, only on failure of the matching SDMX request.
 async function ice313Bulk(dataset){
  const source='https://data.bis.org/static/bulk/'+dataset+'_csv_col.zip';

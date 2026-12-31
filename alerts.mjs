@@ -157,6 +157,18 @@ export function exitReason(k,row,prevDir){
   if(Math.abs(m.score)<12)return 'the 1.7 edge fell to '+v+' ('+(Math.abs(m.score)>=7&&side===was?'now a Moderate lean, under the Strong 12':Math.abs(m.score)>=7?'a Moderate lean the other way':'no call, under 7')+')';
   return 'its rules are no longer met, check the dashboard';
 }
+// 31 Dec 2026: an exit is confirmed only when the pair is still not green on a later run at least 4 minutes on. A one-run drop (a reading
+// taken while the dashboard was redeploying sent false 'no longer GREEN' notices at 12:03Z) is ignored. Returns the pairs to announce now,
+// the pairs still waiting, and the lights to keep (a waiting pair stays in the remembered lights so the next run compares again).
+export function confirmExits(prevLights,greens,pending,now){
+  const announce={},wait={},keep={};
+  for(const [k,v] of Object.entries(prevLights||{})){
+    if(greens[k])continue;
+    const t=pending&&pending[k];
+    if(Number.isFinite(t)&&now-t>=4*60000)announce[k]=v;else{wait[k]=Number.isFinite(t)?t:now;keep[k]=v;}
+  }
+  return {announce,wait,keep};
+}
 export function exitAlerts(prevLights,greens,now,calendar,evidence,watch,rows){
   const out=[];
   for(const k of Object.keys(prevLights||{})){
@@ -503,7 +515,7 @@ async function recentPhone(topic){
 export async function phone(title,text){
   const topic=(await readLines('ntfy-topic.txt'))[0];if(!topic)return;
   if(process.env.ALERTS_CLOUD){const recent=await recentPhone(topic);if(recent){const keep=cloudFilter(text.split('\n'),recent);if(!keep.length)return;text=keep.join('\n');}}
-  try{const r=await fetch((process.env.ALERTS_NTFY_BASE||'https://ntfy.sh/')+encodeURIComponent(topic),{method:'POST',body:text,headers:{Title:title,Priority:'high',Tags:'chart_with_upwards_trend'},signal:AbortSignal.timeout(15000)});return 'ntfy.sh answered '+r.status+' for topic "'+topic+'"';}
+  try{const r=await fetch((process.env.ALERTS_NTFY_BASE||'https://ntfy.sh/')+encodeURIComponent(topic),{method:'POST',body:text,headers:{Title:title,Priority:'high',Tags:'chart_with_upwards_trend'},signal:AbortSignal.timeout(15000)});return 'ntfy.sh answered '+r.status+' (topic '+String(topic).slice(0,3)+'***, not written to the log)';}
   catch(e){return 'ntfy.sh could not be reached from this PC: '+(e.cause&&e.cause.code||e.message);}
 }
 async function notify(lines,log){
@@ -591,7 +603,9 @@ async function main(){
   if(lightSeed)await log('GREEN BASELINE (follow-the-call rule): '+(Object.keys(greens).join(', ')||'none')+' recorded without a notice');
   const ev=latest.indicatorEvidence||[],prevL=(prev&&prev.lights)||{};
   const lines=first?[]:message(fresh,latest.calendar,ev,now);
-  const exits=first||lightSeed?[]:exitAlerts(prevL,greens,now,latest.calendar,ev,watch,di.rows);
+  const cx5=first||lightSeed?{announce:{},wait:{},keep:{}}:confirmExits(prevL,greens,prev&&prev.pendingExit,now);
+  const exits=first||lightSeed?[]:exitAlerts(cx5.announce,greens,now,latest.calendar,ev,watch,di.rows);
+  if(Object.keys(cx5.wait).length)await log('EXIT WAITING FOR CONFIRMATION: '+Object.keys(cx5.wait).join(', '));
   const allCcy=[...new Set([...Object.keys(greens),...Object.keys(prevL)].flatMap(ccysOf))];
   const hu=first?{lines:[],keys:{}}:headsUp(allCcy,now,latest.calendar,ev,(prev&&prev.heads)||{});
   const heads={};for(const [k,v] of Object.entries({...((prev&&prev.heads)||{}),...hu.keys}))if(now-v<48*3600000)heads[k]=v;
@@ -631,8 +645,8 @@ async function main(){
   const gd=goldDaily(latest.analysis.assets,prev&&prev.gDay,np,first,watch,!!gs.line);if(gd.line)lines.push(gd.line);
   const sentNow=new Set(fresh.map(f=>f.key));
   lines.push(...eca.lines,...ecx.lines,...cg.lines.filter(l=>!sentNow.has((l.match(/^CONFLUENCE GREEN: ([A-Z]{6}) /)||[])[1])),...pbk.lines,...pt.lines,...(first?[]:ab.lines),...exits,...hu.lines,...pa.lines);
-  const lights={};for(const [k,g] of Object.entries(greens))lights[k]={dir:g.dir};
-  const tmp=path.join(DIR,'alerts-state.tmp');await writeFile(tmp,JSON.stringify({lights,notified:first?{}:notified,heads,pats,against:pa&&pa.against||{},breaks:ab.breaks,summaryDay,weeklyDay:(prev&&prev.weeklyDay)||null,cotCache,cgLast:cg.last,cgNotified:cg.notified,ec:eca.ec,ecActive:ecx.active,lightRule:'call1',cgRule:(cgSeed&&!(cotCache&&cotCache.map&&research))?((prev&&prev.cgRule)||null):'b390',pb:pbk.pb,calAt,gStatus:gs.status||null,gDay:gd.day||null,at:new Date(now).toISOString()},null,1));await rename(tmp,path.join(DIR,'alerts-state.json'));
+  const lights={...cx5.keep};for(const [k,g] of Object.entries(greens))lights[k]={dir:g.dir};
+  const tmp=path.join(DIR,'alerts-state.tmp');await writeFile(tmp,JSON.stringify({lights,notified:first?{}:notified,heads,pats,against:pa&&pa.against||{},breaks:ab.breaks,summaryDay,weeklyDay:(prev&&prev.weeklyDay)||null,cotCache,cgLast:cg.last,cgNotified:cg.notified,ec:eca.ec,ecActive:ecx.active,pendingExit:cx5.wait,lightRule:'call1',cgRule:(cgSeed&&!(cotCache&&cotCache.map&&research))?((prev&&prev.cgRule)||null):'b390',pb:pbk.pb,calAt,gStatus:gs.status||null,gDay:gd.day||null,at:new Date(now).toISOString()},null,1));await rename(tmp,path.join(DIR,'alerts-state.json'));
   await log(first?'baseline saved: '+Object.keys(greens).join(', '):(lines.length?'ALERT: '+lines.join(' | '):'no new green calls')+' ['+Object.keys(greens).length+' green]');
   if(lines.length)await notify(lines,log);
 }
