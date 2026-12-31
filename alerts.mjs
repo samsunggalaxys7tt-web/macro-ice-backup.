@@ -310,39 +310,23 @@ export function confluenceRow(row,ctx){
   const naN=(ca||cb?0:1)+(row.weekly&&row.weekly.ok?0:1)+(h4||(row.tactical&&row.tactical.ok)?0:1);
   inp.forEach(x=>{x.na=(x.key==='cot'&&!(ca||cb))||(x.key==='weekly'&&!(row.weekly&&row.weekly.ok))||(x.key==='price'&&!h4&&!(row.tactical&&row.tactical.ok));});
   const avail=4-naN,need=Math.max(3,avail-1);
-  const bull=inp.filter(x=>x.vote>0).length,bear=inp.filter(x=>x.vote<0).length,dir=bull>bear?1:bear>bull?-1:0;
-  const forN=dir>0?bull:dir<0?bear:0,againstN=dir>0?bear:dir<0?bull:0;
+  // Dashboard Batch 390 (31 Dec 2026, user decision after the pre-registered test shadow-feeds/data/greenmacro-preregistration.md): the light
+  // follows the Strong 1.7 call. Weekly / price / COT are timing context only (tdir = their own majority); they never make or block a green.
+  const mb=inp[0].vote,ms=row.macro&&row.macro.eligible&&Number.isFinite(row.macro.score)?row.macro.score:null,mod=!mb&&ms!==null&&Math.abs(ms)>=7?(ms>0?1:-1):0;
+  const tv=inp.filter(x=>x.key!=='macro'),tb=tv.filter(x=>x.vote>0).length,ts=tv.filter(x=>x.vote<0).length,tdir=tb>ts?1:ts>tb?-1:0;
+  const bull=inp.filter(x=>x.vote>0).length,bear=inp.filter(x=>x.vote<0).length,dir=mb||mod;
+  const forN=dir>0?bull:dir<0?bear:0,againstN=dir>0?bear:dir<0?bull:0,tFor=dir?tv.filter(x=>x.vote===dir).length:0,tAgainst=dir?tv.filter(x=>x.vote===-dir).length:0;
   const evs=eventRisk([base,quote],now,24,ctx.calendar,ctx.evidence||[]).events,high=evs.some(e=>e.kind==='central bank'||e.at-now<=4*3600000);
   const ev={level:evs.length?(high?'high':'watch'):'none'};
   const atr=h4?h4.atr14:null,px=h4&&h4.lastClose>0?h4.lastClose:null;
   let qr='na';
   const MAJ=['USD','EUR','GBP','JPY','CHF','CAD','AUD','NZD'];
   if(dir&&atr>0&&px&&MAJ.includes(base)&&MAJ.includes(quote)){const pip=quote==='JPY'?0.01:0.0001,p=px/pip,below=Math.floor(p/250+1e-9)*250,above=below+250,next=dir>0?above:(Math.ceil(p/250-1e-9)-1)*250,away=Math.abs(next-p),r=away/(atr/pip);qr=r>=3?'room':r>=1.5?'some':'blocked';}
-  let call='AVOID',near=false;
+  let call='AVOID';
   if(!(row.macro&&row.macro.eligible))call='AVOID';
-  else if(dir===0)call=bull+bear>=2?'WAIT':'AVOID';
-  else{
-    const okGates=ev.level!=='high'&&qr!=='blocked';
-    if(forN>=need&&againstN<=1&&okGates)call='TRADE';
-    else if(forN>=need-1&&againstN<=2){call='WAIT';near=forN===need-1&&againstN<=1&&okGates;}
-    else call='AVOID';
-  }
-  return{symbol:sym,call,light:call==='TRADE'?'green':call==='WAIT'?'amber':'red',dir,forN,againstN,avail,need,near,missing:inp.filter(x=>x.vote===0&&!x.na).map(x=>x.label)};
-}
-export function nearGreenAlerts(rows,ctx,prevNear,watch,off){
-  const lines=[],near={},now=ctx.now,p=nyParts(now);
-  for(const [id,t] of Object.entries(prevNear||{}))if(now-t<36*3600000)near[id]=t;
-  if(off||p.h<3||p.h>=12||p.dow==='Sat'||p.dow==='Sun')return {lines,near};
-  const fresh=[];
-  for(const r of rows||[]){
-    if(watch&&watch.length&&!watch.includes(r.symbol))continue;
-    let c;try{c=confluenceRow(r,ctx);}catch(e){continue;}
-    if(!c.near)continue;
-    const id=c.symbol+'|'+p.date+'|'+(c.dir>0?'Buy':'Sell');if(near[id])continue;
-    near[id]=now;fresh.push('NEAR GREEN: '+c.symbol+' '+(c.dir>0?'Buy':'Sell')+' is one vote short of green on the Confluence board ('+c.forN+' for, '+c.againstN+' against; no vote yet: '+(c.missing.join(', ')||'none')+'). Not a trade call.');
-  }
-  lines.push(...fresh.slice(0,3));if(fresh.length>3)lines.push('NEAR GREEN: '+(fresh.length-3)+' more pairs are one vote short of green - see the Confluence board');
-  return {lines,near};
+  else if(!mb)call=mod?'WAIT':'AVOID';
+  else call=ev.level!=='high'&&qr!=='blocked'?'TRADE':'WAIT';
+  return{symbol:sym,call,light:call==='TRADE'?'green':call==='WAIT'?'amber':'red',dir,tdir,tFor,tAgainst,tAvail:tv.filter(x=>!x.na).length,score:ms,forN,againstN,avail,need};
 }
 export function confluenceGreenAlerts(rows,ctx,prevLast,prevNotified,watch,off){
   const lines=[],now=ctx.now,p=nyParts(now),last={},notified={};
@@ -357,7 +341,7 @@ export function confluenceGreenAlerts(rows,ctx,prevLast,prevNotified,watch,off){
     cur[c.symbol]={dir:c.dir,at:now};
     const id=c.symbol+'|'+(c.dir>0?'Buy':'Sell'),was=last[c.symbol]&&last[c.symbol].dir===c.dir;
     if(was||(notified[id]&&now-notified[id]<6*3600000))continue;
-    notified[id]=now;fresh.push('CONFLUENCE GREEN: '+c.symbol+' '+(c.dir>0?'BUY':'SELL')+' ('+c.forN+' of '+c.avail+' inputs agree, '+c.againstN+' against; event risk and quarter room clear). Check the dashboard before acting. Research support, not advice.');
+    notified[id]=now;fresh.push('CONFLUENCE GREEN: '+c.symbol+' '+(c.dir>0?'BUY':'SELL')+' (Strong 1.7 call'+(c.score!==null?' '+(c.score>0?'+':'')+c.score.toFixed(1):'')+'; event risk and quarter room clear; timing context '+c.tFor+' of '+c.tAvail+' agree). Check the dashboard before acting. Research support, not advice.');
   }
   for(const k of Object.keys(last))if(!cur[k]&&!(rows||[]).every(r=>r.symbol!==k))delete last[k];
   Object.assign(last,cur);
@@ -418,7 +402,6 @@ export function titleFor(lines){
   if(lines.some(l=>/^WEEK AHEAD/.test(l)))return 'Macro ICE: week ahead';
   if(lines.every(l=>/^STORAGE:/.test(l)))return 'Macro ICE: storage check';
   if(lines.every(l=>/^CONFLUENCE GREEN:/.test(l)))return lines.length===1?'Macro ICE: Confluence GREEN':'Macro ICE: Confluence greens';
-  if(lines.every(l=>/^NEAR GREEN:/.test(l)))return lines.length===1?'Macro ICE: pair one vote from green':'Macro ICE: pairs one vote from green';
   if(lines.every(l=>/^WATCH:/.test(l)))return lines.length===1?'Macro ICE: Asian range break':'Macro ICE: Asian range breaks';
   if(lines.every(l=>/^[A-Za-z ]+ is GREEN — /.test(l)))return lines.length===1?'Macro ICE: pair is GREEN':'Macro ICE: '+lines.length+' pairs are GREEN';
   const caution=lines.filter(l=>/WAIT \/ CAUTION|no longer GREEN|HEADS-UP|^OPEN /.test(l)).length;
@@ -560,11 +543,12 @@ async function main(){
   const allCcy=[...new Set([...Object.keys(greens),...Object.keys(prevL)].flatMap(ccysOf))];
   const hu=first?{lines:[],keys:{}}:headsUp(allCcy,now,latest.calendar,ev,(prev&&prev.heads)||{});
   const heads={};for(const [k,v] of Object.entries({...((prev&&prev.heads)||{}),...hu.keys}))if(now-v<48*3600000)heads[k]=v;
-  const np=nyParts(now),londonNow=np.h>=3&&np.h<7,nearWin=!first&&np.h>=3&&np.h<12&&!existsSync(path.join(DIR,'alerts-no-near.txt')),cgWin=!first&&np.h>=3&&np.h<20&&np.dow!=='Sat'&&np.dow!=='Sun'&&!existsSync(path.join(DIR,'alerts-no-confgreen.txt')),calWin=!first&&np.h>=3&&np.h<20&&np.dow!=='Sat'&&np.dow!=='Sun'&&!existsSync(path.join(DIR,'alerts-no-calibration.txt'));
+  const np=nyParts(now),londonNow=np.h>=3&&np.h<7,cgWin=!first&&np.h>=3&&np.h<20&&np.dow!=='Sat'&&np.dow!=='Sun'&&!existsSync(path.join(DIR,'alerts-no-confgreen.txt')),calWin=!first&&np.h>=3&&np.h<20&&np.dow!=='Sat'&&np.dow!=='Sun'&&!existsSync(path.join(DIR,'alerts-no-calibration.txt'));
   const pbWin=!first&&np.h>=3&&np.h<20&&np.dow!=='Sat'&&np.dow!=='Sun'&&!(np.dow==='Fri'&&np.h>=17)&&!existsSync(path.join(DIR,'alerts-no-pullback.txt'));
   const pbRows=pbWin&&di.rows.some(r=>r&&r.macro&&r.macro.eligible&&Math.abs(r.macro.score)>=12)?await get('/api/micro-bias?symbol=EURUSD&broker=HFM'):null;
   const pbk=pbRows&&Array.isArray(pbRows.rows)?pullbackAlerts(di.rows,pbRows.rows,prev&&prev.pb,watch,false,now):{lines:[],pb:(prev&&prev.pb)||{}};
-  const research=(Object.keys(greens).length||londonNow||nearWin||cgWin||calWin)?await get('/api/ice/research'):null;
+  const cgSeed=first||!(prev&&prev.cgRule==='b390');
+  const research=(Object.keys(greens).length||londonNow||cgWin||calWin||cgSeed)?await get('/api/ice/research'):null;
   const pt=patternAlerts(first?{}:greens,research,prev&&prev.pats,now);
   // first run: remember current pattern reads silently so they are not announced as news
   const pats=first?Object.fromEntries(Object.keys(greens).flatMap(k=>patternReads(k,research).map(r=>[r.id,now]))):pt.pats;
@@ -573,26 +557,25 @@ async function main(){
   // Batch 64: Asian-range break watch (London only) and the London-open summary; the first run records them silently
   const ab=asianBreakAlerts(research,now,prev&&prev.breaks,watch);
   const sm=first?null:londonSummary(di.rows,research,latest.calendar,ev,now,prev&&prev.summaryDay);
-  // Batch 67: one phone notice per pair per day when the Confluence board shows a pair one vote short of green (London and New York morning only)
-  let nr={lines:[],near:(prev&&prev.near)||{}},cg={lines:[],last:(prev&&prev.cgLast)||{},notified:(prev&&prev.cgNotified)||{}};
+  let cg={lines:[],last:(prev&&prev.cgLast)||{},notified:(prev&&prev.cgNotified)||{}};
   // positioning (COT) is weekly data in a large download, so it is fetched at most once every 6 hours and kept in alerts-state.json
   let cotCache=(prev&&prev.cotCache)||null;
   let calAt=(prev&&prev.calAt)||0;
-  if((nearWin||cgWin||calWin)&&research){
+  if((cgWin||calWin||cgSeed)&&research){
     if(!cotCache||!cotCache.map||!(now-cotCache.at<6*3600000)){const [wsEv,fred]=await Promise.all([get('/api/workspace/evidence?days=1'),get('/api/fred/saved')]);if(wsEv||fred)cotCache={at:now,map:cotMapFrom(wsEv,fred)};}
     if(cotCache&&cotCache.map){
       const cx={research,cot:cotCache.map,calendar:latest.calendar,evidence:latest.indicatorEvidence||[],now};
       // Batch 71: one Confluence reading per pair per hour goes into confluence-log.jsonl and calibration.html is refreshed (no phone notice)
       if(calWin&&!(now-calAt<55*60000)){try{await appendSnapshots(DIR,calSnapshot(di.rows,cx,now,confluenceRow));await writeReport(DIR,now);calAt=now;}catch(e){await log('calibration log failed: '+e.message);}}
-      if(cgWin)cg=confluenceGreenAlerts(di.rows,cx,prev&&prev.cgLast,prev&&prev.cgNotified,watch,false);
-      if(nearWin)nr=nearGreenAlerts(di.rows,cx,prev&&prev.near,watch,false);}}
+      if(cgSeed){const last={};for(const r of di.rows){let c;try{c=confluenceRow(r,cx);}catch(e){continue;}if(c.call==='TRADE')last[c.symbol]={dir:c.dir,at:now};}cg={lines:[],last,notified:(prev&&prev.cgNotified)||{}};await log('CONFLUENCE BASELINE (Batch 390 rule): '+(Object.keys(last).join(', ')||'none')+' recorded without a notice');}
+      else if(cgWin)cg=confluenceGreenAlerts(di.rows,cx,prev&&prev.cgLast,prev&&prev.cgNotified,watch,false);}}
   const summaryDay=first?(np.h>=3&&np.h<5?np.date:null):(sm?sm.day:(prev&&prev.summaryDay)||null);
   if(!first&&sm)lines.unshift(...sm.lines);
   const gs=goldStatus(latest.analysis.assets,prev&&prev.gStatus,greens,first,watch,now);if(gs.line)lines.push(gs.line);
   const gd=goldDaily(latest.analysis.assets,prev&&prev.gDay,np,first,watch,!!gs.line);if(gd.line)lines.push(gd.line);
-  lines.push(...cg.lines,...pbk.lines,...pt.lines,...(first?[]:ab.lines),...nr.lines,...exits,...hu.lines,...pa.lines);
+  lines.push(...cg.lines,...pbk.lines,...pt.lines,...(first?[]:ab.lines),...exits,...hu.lines,...pa.lines);
   const lights={};for(const [k,g] of Object.entries(greens))lights[k]={dir:g.dir};
-  const tmp=path.join(DIR,'alerts-state.tmp');await writeFile(tmp,JSON.stringify({lights,notified:first?{}:notified,heads,pats,against:pa&&pa.against||{},breaks:ab.breaks,summaryDay,near:nr.near,weeklyDay:(prev&&prev.weeklyDay)||null,cotCache,cgLast:cg.last,cgNotified:cg.notified,pb:pbk.pb,calAt,gStatus:gs.status||null,gDay:gd.day||null,at:new Date(now).toISOString()},null,1));await rename(tmp,path.join(DIR,'alerts-state.json'));
+  const tmp=path.join(DIR,'alerts-state.tmp');await writeFile(tmp,JSON.stringify({lights,notified:first?{}:notified,heads,pats,against:pa&&pa.against||{},breaks:ab.breaks,summaryDay,weeklyDay:(prev&&prev.weeklyDay)||null,cotCache,cgLast:cg.last,cgNotified:cg.notified,cgRule:(cgSeed&&!(cotCache&&cotCache.map&&research))?((prev&&prev.cgRule)||null):'b390',pb:pbk.pb,calAt,gStatus:gs.status||null,gDay:gd.day||null,at:new Date(now).toISOString()},null,1));await rename(tmp,path.join(DIR,'alerts-state.json'));
   await log(first?'baseline saved: '+Object.keys(greens).join(', '):(lines.length?'ALERT: '+lines.join(' | '):'no new green calls')+' ['+Object.keys(greens).length+' green]');
   if(lines.length)await notify(lines,log);
 }
