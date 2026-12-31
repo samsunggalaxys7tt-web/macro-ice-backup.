@@ -146,12 +146,24 @@ export function newAlerts(greens,prev,now,watch){
 }
 // Batch 47: exit alerts (a green that is no longer green) and a 60-minute heads-up before a central bank decision
 const ccysOf=k=>/^[A-Z]{6}$/.test(k)?[k.slice(0,3),k.slice(3,6)]:['USD'];
-export function exitAlerts(prevLights,greens,now,calendar,evidence,watch){
+// 31 Dec 2026: the exit notice says why (user request): the edge fell under 12 (Moderate lean or no call, with the value), the call
+// reversed, or the data gate failed. A central bank decision ahead is still named first.
+export function exitReason(k,row,prevDir){
+  const m=row&&row.macro;if(!m)return 'its rules are no longer met, check the dashboard';
+  if(!m.eligible)return 'the data gate failed'+(m.gateReason?' ('+m.gateReason+')':'')+'; the call is withheld until the data is current';
+  if(!Number.isFinite(m.score))return 'the 1.7 edge is unavailable, check the dashboard';
+  const v=(m.score>0?'+':'')+m.score.toFixed(1),was=prevDir==='Buy'?1:prevDir==='Sell'?-1:0,side=m.score>0?1:m.score<0?-1:0;
+  if(Math.abs(m.score)>=12&&was&&side===-was)return 'the 1.7 call reversed (edge now '+v+')';
+  if(Math.abs(m.score)<12)return 'the 1.7 edge fell to '+v+' ('+(Math.abs(m.score)>=7&&side===was?'now a Moderate lean, under the Strong 12':Math.abs(m.score)>=7?'a Moderate lean the other way':'no call, under 7')+')';
+  return 'its rules are no longer met, check the dashboard';
+}
+export function exitAlerts(prevLights,greens,now,calendar,evidence,watch,rows){
   const out=[];
   for(const k of Object.keys(prevLights||{})){
     if(greens[k]||(watch&&watch.length&&!watch.includes(k)))continue;
     const d=decisionAhead(ccysOf(k),now,calendar,evidence||[]);
-    out.push(k+' is no longer GREEN — '+(d?'central bank decision ahead: '+d.ccy+' '+(d.approx?eventIn(d,now):'in '+eventIn(d,now)):'its rules are no longer met, check the dashboard'));
+    const row=/^[A-Z]{6}$/.test(k)?(rows||[]).find(r=>r&&r.symbol===k):null;
+    out.push(k+' is no longer GREEN — '+(d?'central bank decision ahead: '+d.ccy+' '+(d.approx?eventIn(d,now):'in '+eventIn(d,now)):row?exitReason(k,row,prevLights[k]&&prevLights[k].dir):'its rules are no longer met, check the dashboard'));
   }
   return out;
 }
@@ -348,7 +360,7 @@ export function confluenceGreenAlerts(rows,ctx,prevLast,prevNotified,watch,off){
 // least 10 stored daily rows without 7 or more on that side. Blind 2022-26: entering there made +71.9 bp over 60 days (59.1% right, 701
 // starts) vs +40.6 bp (54.1%) at the Strong call; the difference is not proven (t 1.4). Sent 03:00-20:00 New York on weekdays (not after the
 // Friday close); a start found up to 3 days late (overnight, weekend) is still sent once. One notice per pair and side per 14 days.
-export function earlyCallAlerts(rows,hist,prevEc,watch,off,now){
+export function earlyCallAlerts(rows,hist,prevEc,watch,off,now,active){
   const lines=[],ec={},p=nyParts(now),today=new Date(now).toISOString().slice(0,10);
   for(const [k,t] of Object.entries(prevEc||{}))if(now-t<14*86400000)ec[k]=t;
   if(off||p.h<3||p.h>=20||p.dow==='Sat'||p.dow==='Sun'||(p.dow==='Fri'&&p.h>=17))return {lines,ec};
@@ -363,10 +375,25 @@ export function earlyCallAlerts(rows,hist,prevEc,watch,off,now){
     const run=v.length-k,before=v.slice(Math.max(0,k-10),k);
     if(before.length<10||before.some(x=>x===null||side*x>=7))continue;            // needs 10 earlier rows, none at 7+ on this side
     const start=run?H[k].date:today;if((Date.parse(today)-Date.parse(start))/86400000>3)continue;
-    ec[key]=now;fresh.push('EARLY CALL: '+sym+' '+(side>0?'BUY':'SELL')+' - the 1.7 edge reached '+(m.score>0?'+':'')+m.score.toFixed(1)+' (7 or more for the first time in 10 trading days'+(run?', since '+start:'')+'). Tested 2022-26: entering here made +71.9 bp over 60 days (59% right) vs +40.6 bp at the Strong call (12); not proven better. Research support, not advice.');
+    ec[key]=now;if(active)active[key]={at:now,score:Number(m.score.toFixed(2))};fresh.push('EARLY CALL: '+sym+' '+(side>0?'BUY':'SELL')+' - the 1.7 edge reached '+(m.score>0?'+':'')+m.score.toFixed(1)+' (7 or more for the first time in 10 trading days'+(run?', since '+start:'')+'). Tested 2022-26: entering here made +71.9 bp over 60 days (59% right) vs +40.6 bp at the Strong call (12); not proven better. Research support, not advice.');
   }
   lines.push(...fresh.slice(0,3));if(fresh.length>3)lines.push('EARLY CALL: '+(fresh.length-3)+' more pairs - see the Confluence board (amber, Moderate)');
   return {lines,ec};
+}
+// 31 Dec 2026 (user request): EARLY CALL ENDED when a pair sent as an EARLY CALL falls back under 7 on that side, reverses, or fails the
+// data gate. A pair that went on to a Strong call (12 or more) is dropped silently: the GREEN alert covers it from there. Any market hour.
+export function earlyCallExits(rows,active,watch,now){
+  const lines=[],keep={};
+  for(const [key,a] of Object.entries(active||{})){
+    const [sym,dirW]=key.split('|'),side=dirW==='Buy'?1:-1,r=(rows||[]).find(x=>x&&x.symbol===sym),m=r&&r.macro;
+    if(!r){keep[key]=a;continue;} // pair not in this reading: keep it
+    if(m&&m.eligible&&Number.isFinite(m.score)&&side*m.score>=12)continue; // now a Strong call: the GREEN alert takes over
+    if(m&&m.eligible&&Number.isFinite(m.score)&&side*m.score>=7){keep[key]=a;continue;}
+    if(watch&&watch.length&&!watch.includes(sym))continue;
+    const v=m&&Number.isFinite(m.score)?(m.score>0?'+':'')+m.score.toFixed(1):null,since=a&&a.at?new Date(a.at).toISOString().slice(0,10):null,from=a&&Number.isFinite(a.score)?(a.score>0?'+':'')+a.score.toFixed(1):null;
+    lines.push('EARLY CALL ENDED: '+sym+' '+dirW.toUpperCase()+' - '+(!m||!m.eligible?'the data gate failed'+(m&&m.gateReason?' ('+m.gateReason+')':''):v===null?'the 1.7 edge is unavailable':side*m.score<=-7?'the 1.7 edge reversed to '+v:'the 1.7 edge is back to '+v+' (under 7)')+(since?' since the early call on '+since+(from?' at '+from:''):'')+'. Research support, not advice.');
+  }
+  return {lines,active:keep};
 }
 export function weeklyOutlook(rows,calendar,evidence,now,prevDay){
   const p=nyParts(now);
@@ -421,6 +448,7 @@ export function titleFor(lines){
   if(lines.every(l=>/^GOLD (STATUS|DAILY):/.test(l)))return lines.some(l=>/^GOLD STATUS:/.test(l))?'Macro ICE: gold status':'Macro ICE: gold daily';
   if(lines.some(l=>/^WEEK AHEAD/.test(l)))return 'Macro ICE: week ahead';
   if(lines.every(l=>/^STORAGE:/.test(l)))return 'Macro ICE: storage check';
+  if(lines.every(l=>/^EARLY CALL ENDED:/.test(l)))return lines.length===1?'Macro ICE: early call ended':'Macro ICE: early calls ended';
   if(lines.every(l=>/^EARLY CALL:/.test(l)))return lines.length===1?'Macro ICE: early call':'Macro ICE: early calls';
   if(lines.every(l=>/^CONFLUENCE GREEN:/.test(l)))return lines.length===1?'Macro ICE: Confluence GREEN':'Macro ICE: Confluence greens';
   if(lines.every(l=>/^WATCH:/.test(l)))return lines.length===1?'Macro ICE: Asian range break':'Macro ICE: Asian range breaks';
@@ -563,14 +591,15 @@ async function main(){
   if(lightSeed)await log('GREEN BASELINE (follow-the-call rule): '+(Object.keys(greens).join(', ')||'none')+' recorded without a notice');
   const ev=latest.indicatorEvidence||[],prevL=(prev&&prev.lights)||{};
   const lines=first?[]:message(fresh,latest.calendar,ev,now);
-  const exits=first||lightSeed?[]:exitAlerts(prevL,greens,now,latest.calendar,ev,watch);
+  const exits=first||lightSeed?[]:exitAlerts(prevL,greens,now,latest.calendar,ev,watch,di.rows);
   const allCcy=[...new Set([...Object.keys(greens),...Object.keys(prevL)].flatMap(ccysOf))];
   const hu=first?{lines:[],keys:{}}:headsUp(allCcy,now,latest.calendar,ev,(prev&&prev.heads)||{});
   const heads={};for(const [k,v] of Object.entries({...((prev&&prev.heads)||{}),...hu.keys}))if(now-v<48*3600000)heads[k]=v;
   const np=nyParts(now),londonNow=np.h>=3&&np.h<7,cgWin=!first&&np.h>=3&&np.h<20&&np.dow!=='Sat'&&np.dow!=='Sun'&&!existsSync(path.join(DIR,'alerts-no-confgreen.txt')),calWin=!first&&np.h>=3&&np.h<20&&np.dow!=='Sat'&&np.dow!=='Sun'&&!existsSync(path.join(DIR,'alerts-no-calibration.txt'));
   const ecWin=!first&&!existsSync(path.join(DIR,'alerts-no-early.txt'));
   const ech=ecWin&&di.rows.some(r=>r&&r.macro&&r.macro.eligible&&Math.abs(r.macro.score)>=7)?await get('/api/ice/history16?mode=17&withReconstructed=1&days=16'):null;
-  const eca=ech?earlyCallAlerts(di.rows,ech,prev&&prev.ec,watch,false,now):{lines:[],ec:(prev&&prev.ec)||{}};
+  const ecx=first?{lines:[],active:(prev&&prev.ecActive)||{}}:earlyCallExits(di.rows,prev&&prev.ecActive,watch,now);
+  const eca=ech?earlyCallAlerts(di.rows,ech,prev&&prev.ec,watch,false,now,ecx.active):{lines:[],ec:(prev&&prev.ec)||{}};
   const pbWin=!first&&np.h>=3&&np.h<20&&np.dow!=='Sat'&&np.dow!=='Sun'&&!(np.dow==='Fri'&&np.h>=17)&&!existsSync(path.join(DIR,'alerts-no-pullback.txt'));
   const pbRows=pbWin&&di.rows.some(r=>r&&r.macro&&r.macro.eligible&&Math.abs(r.macro.score)>=12)?await get('/api/micro-bias?symbol=EURUSD&broker=HFM'):null;
   const pbk=pbRows&&Array.isArray(pbRows.rows)?pullbackAlerts(di.rows,pbRows.rows,prev&&prev.pb,watch,false,now):{lines:[],pb:(prev&&prev.pb)||{}};
@@ -601,9 +630,9 @@ async function main(){
   const gs=goldStatus(latest.analysis.assets,prev&&prev.gStatus,greens,first,watch,now);if(gs.line)lines.push(gs.line);
   const gd=goldDaily(latest.analysis.assets,prev&&prev.gDay,np,first,watch,!!gs.line);if(gd.line)lines.push(gd.line);
   const sentNow=new Set(fresh.map(f=>f.key));
-  lines.push(...eca.lines,...cg.lines.filter(l=>!sentNow.has((l.match(/^CONFLUENCE GREEN: ([A-Z]{6}) /)||[])[1])),...pbk.lines,...pt.lines,...(first?[]:ab.lines),...exits,...hu.lines,...pa.lines);
+  lines.push(...eca.lines,...ecx.lines,...cg.lines.filter(l=>!sentNow.has((l.match(/^CONFLUENCE GREEN: ([A-Z]{6}) /)||[])[1])),...pbk.lines,...pt.lines,...(first?[]:ab.lines),...exits,...hu.lines,...pa.lines);
   const lights={};for(const [k,g] of Object.entries(greens))lights[k]={dir:g.dir};
-  const tmp=path.join(DIR,'alerts-state.tmp');await writeFile(tmp,JSON.stringify({lights,notified:first?{}:notified,heads,pats,against:pa&&pa.against||{},breaks:ab.breaks,summaryDay,weeklyDay:(prev&&prev.weeklyDay)||null,cotCache,cgLast:cg.last,cgNotified:cg.notified,ec:eca.ec,lightRule:'call1',cgRule:(cgSeed&&!(cotCache&&cotCache.map&&research))?((prev&&prev.cgRule)||null):'b390',pb:pbk.pb,calAt,gStatus:gs.status||null,gDay:gd.day||null,at:new Date(now).toISOString()},null,1));await rename(tmp,path.join(DIR,'alerts-state.json'));
+  const tmp=path.join(DIR,'alerts-state.tmp');await writeFile(tmp,JSON.stringify({lights,notified:first?{}:notified,heads,pats,against:pa&&pa.against||{},breaks:ab.breaks,summaryDay,weeklyDay:(prev&&prev.weeklyDay)||null,cotCache,cgLast:cg.last,cgNotified:cg.notified,ec:eca.ec,ecActive:ecx.active,lightRule:'call1',cgRule:(cgSeed&&!(cotCache&&cotCache.map&&research))?((prev&&prev.cgRule)||null):'b390',pb:pbk.pb,calAt,gStatus:gs.status||null,gDay:gd.day||null,at:new Date(now).toISOString()},null,1));await rename(tmp,path.join(DIR,'alerts-state.json'));
   await log(first?'baseline saved: '+Object.keys(greens).join(', '):(lines.length?'ALERT: '+lines.join(' | '):'no new green calls')+' ['+Object.keys(greens).length+' green]');
   if(lines.length)await notify(lines,log);
 }
