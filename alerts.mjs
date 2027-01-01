@@ -169,6 +169,16 @@ export function confirmExits(prevLights,greens,pending,now){
   }
   return {announce,wait,keep};
 }
+export const STALE_GATE=/^Saved macro assessment (is )?(outside (the )?(verified readiness )?freshness window|overdue)/i; // only the saved-assessment age gate; an input gate such as 'AUD: CPI stale' is a real exit
+export function holdStaleExits(cx,rows){
+  const held=[];
+  for(const [k,v] of Object.entries(cx.announce||{})){
+    const row=(rows||[]).find(r=>r&&r.symbol===k),m=row&&row.macro;
+    if(m&&m.eligible===false&&STALE_GATE.test(m.gateReason||'')){delete cx.announce[k];cx.keep[k]=v;cx.wait[k]=now0(cx,k);held.push(k);}
+  }
+  return held;
+}
+function now0(cx,k){return cx.pendingAt&&cx.pendingAt[k]||Date.now();}
 export function exitAlerts(prevLights,greens,now,calendar,evidence,watch,rows){
   const out=[];
   for(const k of Object.keys(prevLights||{})){
@@ -363,7 +373,10 @@ export function confluenceGreenAlerts(rows,ctx,prevLast,prevNotified,watch,off){
     if(was||(notified[id]&&now-notified[id]<6*3600000))continue;
     notified[id]=now;fresh.push('CONFLUENCE GREEN: '+c.symbol+' '+(c.dir>0?'BUY':'SELL')+' (Strong 1.7 call'+(c.score!==null?' '+(c.score>0?'+':'')+c.score.toFixed(1):'')+'; event risk and quarter room clear; timing context '+c.tFor+' of '+c.tAvail+' agree). Check the dashboard before acting. Research support, not advice.');
   }
-  for(const k of Object.keys(last))if(!cur[k]&&!(rows||[]).every(r=>r.symbol!==k))delete last[k];
+  // 1 Jan 2027: a pair out only because the saved assessment is stale (PC asleep) keeps its memory; otherwise it is announced again
+  // as new when the data returns (AUDNZD/EURAUD CONFLUENCE GREEN re-sent 15:58Z after the overnight sleep). The 20 h expiry still applies.
+  for(const k of Object.keys(last)){const row=(rows||[]).find(r=>r&&r.symbol===k),m=row&&row.macro;
+    if(!cur[k]&&row&&!(m&&m.eligible===false&&STALE_GATE.test(m.gateReason||'')))delete last[k];}
   Object.assign(last,cur);
   lines.push(...fresh.slice(0,3));if(fresh.length>3)lines.push('CONFLUENCE GREEN: '+(fresh.length-3)+' more pairs turned green - see the Confluence board');
   return {lines,last,notified};
@@ -399,6 +412,7 @@ export function earlyCallExits(rows,active,watch,now){
   for(const [key,a] of Object.entries(active||{})){
     const [sym,dirW]=key.split('|'),side=dirW==='Buy'?1:-1,r=(rows||[]).find(x=>x&&x.symbol===sym),m=r&&r.macro;
     if(!r){keep[key]=a;continue;} // pair not in this reading: keep it
+    if(m&&m.eligible===false&&STALE_GATE.test(m.gateReason||'')){keep[key]=a;continue;} // 1 Jan 2027: stale saved assessment (PC asleep): keep, not ended
     if(m&&m.eligible&&Number.isFinite(m.score)&&side*m.score>=12)continue; // now a Strong call: the GREEN alert takes over
     if(m&&m.eligible&&Number.isFinite(m.score)&&side*m.score>=7){keep[key]=a;continue;}
     if(watch&&watch.length&&!watch.includes(sym))continue;
@@ -604,6 +618,9 @@ async function main(){
   const ev=latest.indicatorEvidence||[],prevL=(prev&&prev.lights)||{};
   const lines=first?[]:message(fresh,latest.calendar,ev,now);
   const cx5=first||lightSeed?{announce:{},wait:{},keep:{}}:confirmExits(prevL,greens,prev&&prev.pendingExit,now);
+  // 1 Jan 2027: an exit caused only by a stale saved assessment (PC asleep, collection late) is held, not announced: the pair stays
+  // remembered and is compared again once the data is current (the 1 Jan sleep made EURAUD/AUDNZD 'not green' for 11 hours).
+  const held=holdStaleExits(cx5,di.rows);if(held.length)await log('EXIT HELD (saved assessment stale, not a rule change): '+held.join(', '));
   const exits=first||lightSeed?[]:exitAlerts(cx5.announce,greens,now,latest.calendar,ev,watch,di.rows);
   if(Object.keys(cx5.wait).length)await log('EXIT WAITING FOR CONFIRMATION: '+Object.keys(cx5.wait).join(', '));
   const allCcy=[...new Set([...Object.keys(greens),...Object.keys(prevL)].flatMap(ccysOf))];
