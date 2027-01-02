@@ -169,7 +169,7 @@ export function confirmExits(prevLights,greens,pending,now){
   }
   return {announce,wait,keep};
 }
-export const STALE_GATE=/^Saved macro assessment (is )?(outside (the )?(verified readiness )?freshness window|overdue)/i; // only the saved-assessment age gate; an input gate such as 'AUD: CPI stale' is a real exit
+export const STALE_GATE=/^(Saved macro assessment (is )?(outside (the )?(verified readiness )?freshness window|overdue)|Surprise data stale beyond 3 hours)/i; // Batch 408: the 1.7 data-age gate (PC asleep) also holds // only the saved-assessment age gate; an input gate such as 'AUD: CPI stale' is a real exit
 export function holdStaleExits(cx,rows){
   const held=[];
   for(const [k,v] of Object.entries(cx.announce||{})){
@@ -578,7 +578,7 @@ async function main(){
   // Batch 220: alerts follow ICE-RULES-1.6 (the live bias). alerts-rules.txt: "s16" (default) or "14" to go back to ICE-RULES-1.4.
   // Batch 229: two live modes. alerts-rules.txt: "s17" (ICE-RULES-1.7, default), "s16" (ICE-RULES-1.6) or "14" (1.4 backdrop).
   let R16=await (async()=>{try{const v=(await readFile(path.join(DIR,'alerts-rules.txt'),'utf8')).trim();return v==='14'?'':(/^[a-z0-9]{2,6}$/.test(v)?v:'s17');}catch{return 's17';}})();
-  let [di,latest]=await Promise.all([get('/api/ice/direction-intelligence?frame=1H'+(R16?'&rules='+R16:'')),get('/api/ice/latest'+(R16?'?rules='+R16:''))]);
+  let [di,latest]=await Promise.all([get('/api/ice/direction-intelligence?frame=1H&rules='+(R16||'14')),get('/api/ice/latest'+(R16?'?rules='+R16:''))]);
   // if the dashboard does not serve the requested mode yet (e.g. before Batch 229 is published), fall back to ICE-RULES-1.6
   if(R16==='s17'&&!(latest&&latest.analysis&&latest.analysis.preview&&latest.analysis.preview.rules==='s17')){R16='s16';[di,latest]=await Promise.all([get('/api/ice/direction-intelligence?frame=1H&rules=s16'),get('/api/ice/latest?rules=s16')]);}
   const log=async t=>{await mkdir(path.join(DIR,'logs'),{recursive:true});await appendFile(path.join(DIR,'logs','alerts-'+new Date(now).toISOString().slice(0,10)+'.log'),new Date(now).toISOString()+' '+t+'\n');};
